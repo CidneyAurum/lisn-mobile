@@ -51,7 +51,8 @@ data class SourceHealth(
 data class SourceCaps(
     val platforms: List<String>,
     val qualities: List<String>,
-    val supportsSearch: Boolean
+    val supportsSearch: Boolean,
+    val metadataOnly: Boolean = false
 )
 
 @Serializable

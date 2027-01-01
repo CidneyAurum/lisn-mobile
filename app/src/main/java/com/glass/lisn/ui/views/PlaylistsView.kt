@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
-import coil.compose.AsyncImage
+import com.glass.lisn.ui.components.SongArtwork
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -114,16 +114,16 @@ fun PlaylistsView(vm: AppViewModel) {
                                     .clip(RoundedCornerShape(10.dp))
                             ) {
                                 Row(Modifier.weight(1f)) {
-                                    AsyncImage(covers[0].picUrl, null, Modifier.weight(1f).fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-                                    AsyncImage(covers[1].picUrl, null, Modifier.weight(1f).fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                                    SongArtwork(covers[0], Modifier.weight(1f).fillMaxSize())
+                                    SongArtwork(covers[1], Modifier.weight(1f).fillMaxSize())
                                 }
                                 Row(Modifier.weight(1f)) {
-                                    AsyncImage(covers[2].picUrl, null, Modifier.weight(1f).fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-                                    AsyncImage(covers[3].picUrl, null, Modifier.weight(1f).fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                                    SongArtwork(covers[2], Modifier.weight(1f).fillMaxSize())
+                                    SongArtwork(covers[3], Modifier.weight(1f).fillMaxSize())
                                 }
                             }
                         } else if (covers.isNotEmpty()) {
-                            AsyncImage(covers[0].picUrl, null, Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                            SongArtwork(covers[0], Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)))
                         } else {
                             Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = MaterialTheme.colorScheme.primary)
                         }

@@ -57,6 +57,10 @@ private fun HealthDot(status: String) {
 @Composable
 fun SourcesView(vm: AppViewModel) {
     val sources = vm.sources
+    val browser = androidx.compose.ui.platform.LocalUriHandler.current
+    fun official(url: String) {
+        runCatching { browser.openUri(url) }.onFailure { vm.showToast("未能打开官网，请先检查浏览器") }
+    }
     var addHttp by remember { mutableStateOf(false) }
     var addLx by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
@@ -116,36 +120,48 @@ fun SourcesView(vm: AppViewModel) {
 
         LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
             item {
-                val loaded = sources.providers.count { it.id.startsWith("mf:sub-") }
-                Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                     .clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(14.dp)) {
-                    Text("MusicFree 五平台订阅 · 已加载 $loaded / 5",style=MaterialTheme.typography.titleSmall)
-                    Text("网易云、QQ 音乐、酷我、酷狗、咪咕。hebijunge 社区清单，启用时逐个校验。仅限有权使用的曲目。",
-                        style=MaterialTheme.typography.bodySmall,color=Text2,modifier=Modifier.padding(vertical=6.dp))
-                    androidx.compose.material3.FilledTonalButton(enabled = !loadingLx && !installing && loaded < 5,
+                    Text("官方账号", style = MaterialTheme.typography.titleSmall)
+                    Text("在浏览器或官方应用登录和播放，使用权限由官网决定。", style = MaterialTheme.typography.bodySmall, color = Text2)
+                    Row {
+                        androidx.compose.material3.TextButton(onClick = { official("https://music.163.com/#/login") }) { Text("网易云音乐 · 登录") }
+                        androidx.compose.material3.TextButton(onClick = { official("https://y.qq.com/n/ryqq/") }) { Text("QQ 音乐 · 登录") }
+                    }
+                }
+            }
+            item {
+                val loaded = sources.providers.count { it.id.startsWith("mf:sub-") }
+                val total = sources.mfEntries.count { it.id.startsWith("sub-") }
+                if (loaded < total) Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(14.dp)) {
+                    Text("检索与歌词 · $loaded / $total",style=MaterialTheme.typography.titleSmall)
+                    Text("网易云与 QQ 音乐。启用时校验社区插件。",style=MaterialTheme.typography.bodySmall,
+                        color=Text2,modifier=Modifier.padding(vertical=6.dp))
+                    androidx.compose.material3.FilledTonalButton(enabled = !loadingLx && !installing,
                         onClick = { installing = true; vm.enableSubscription { msg -> installing=false; vm.showToast(msg) } }) {
-                        Text(if (installing) "正在校验…" else if (loaded == 5) "已加载" else "启用五平台")
+                        Text(if (installing) "正在校验…" else "启用检索插件")
                     }
                 }
             }
             item {
                 val entries = sources.lxEntries.filter { it.id.startsWith("pack-") }
                 val count = sources.providers.count { it.id.startsWith("lx:pack-") }
-                Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp)
+                if (count < entries.size) Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp)
                     .clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(14.dp)) {
-                    Text("洛雪 LX 扩展 · 已加载 $count / ${entries.size}", style=MaterialTheme.typography.titleSmall)
+                    Text("在线播放 · 已加载 $count / ${entries.size}", style=MaterialTheme.typography.titleSmall)
                     Text(entries.joinToString("、") { it.name } + "。启用时校验并运行第三方脚本。",
                         style=MaterialTheme.typography.bodySmall,color=Text2,modifier=Modifier.padding(vertical=6.dp))
                     androidx.compose.material3.FilledTonalButton(enabled = !loadingLx && !installing && count < entries.size,
                         onClick = { loadingLx = true; vm.enableLxPack { msg -> loadingLx=false; vm.showToast(msg) } }) {
-                        Text(if (loadingLx) "正在校验…" else if (count == entries.size) "已加载" else "启用 LX 扩展")
+                        Text(if (loadingLx) "正在校验…" else if (count == entries.size) "已加载" else "启用星澜")
                     }
                 }
             }
             item {
                 Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=8.dp),
                     verticalAlignment=Alignment.CenterVertically) {
-                    Text("汽水、B 站等扩展可在插件管理中单独启用", style=MaterialTheme.typography.bodySmall,
+                    Text("第三方脚本仅供已获授权的内容使用", style=MaterialTheme.typography.bodySmall,
                         color=Text2,modifier=Modifier.weight(1f))
                     Text(if (manage) "只看已加载" else "插件管理",color=MaterialTheme.colorScheme.primary,
                         modifier=Modifier.clickable { manage = !manage }.padding(8.dp))
@@ -159,6 +175,7 @@ fun SourcesView(vm: AppViewModel) {
             items(sources.providers.size) { i ->
                 val p = sources.providers[i]
                 val state = when {
+                    p.caps.metadataOnly -> "search"
                     p.health.lastPlaybackFailure > p.health.lastPlaybackOk -> "error"
                     p.health.lastPlaybackOk > 0 -> "ok"
                     else -> "unknown"
@@ -178,6 +195,7 @@ fun SourcesView(vm: AppViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text(p.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(when (state) {
+                            "search" -> "仅检索和歌词"
                             "ok" -> "实际播放成功 ${p.health.playbackOk} 次"
                             "error" -> "最近一次播放失败"
                             else -> "尚未验证播放"
@@ -191,7 +209,7 @@ fun SourcesView(vm: AppViewModel) {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Text(if (vm.settings.pinnedProviderId == p.id) "解锁" else "锁定",
+                    if (!p.caps.metadataOnly) Text(if (vm.settings.pinnedProviderId == p.id) "解锁" else "锁定",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.clickable { vm.pinSource(if (vm.settings.pinnedProviderId == p.id) null else p.id) }
                             .padding(horizontal = 10.dp, vertical = 12.dp))

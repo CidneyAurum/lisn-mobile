@@ -134,7 +134,7 @@ fun DiscoverView(vm: AppViewModel) {
                 val song = recent[i]
                 Row(Modifier.fillMaxWidth().clickable { vm.play(song, recent) }.padding(vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    CoverThumb(song.picUrl, 44)
+                    CoverThumb(song, 44)
                     Column(Modifier.weight(1f)) {
                         Text(song.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(song.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

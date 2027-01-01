@@ -34,7 +34,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.glass.lisn.ui.AppViewModel
 import com.glass.lisn.ui.theme.CardGlass
 import com.glass.lisn.ui.theme.Text2
@@ -67,11 +66,7 @@ fun PlayerDock(vm: AppViewModel) {
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
-                if (!song?.picUrl.isNullOrEmpty()) {
-                    AsyncImage(song.picUrl, null, Modifier.size(40.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-                } else {
-                    Icon(Icons.Outlined.MusicNote, null, tint = Text2, modifier = Modifier.size(18.dp))
-                }
+                SongArtwork(song, Modifier.size(40.dp))
             }
             Column(Modifier.weight(1f)) {
                 val title = song?.name ?: (localTitle ?: "")

@@ -15,7 +15,6 @@ import kotlinx.coroutines.withContext
 
 class SourceRegistry(context: Context) {
 
-    val gd = GdProvider()
     val lx = com.glass.lisn.engine.lx.LxSourceManager(context)
     val mf = MusicFreeManager(context)
     @Volatile var providers: List<SourceProvider> = emptyList()
@@ -39,8 +38,10 @@ class SourceRegistry(context: Context) {
             if (!entry.enabled) continue
             mf.providerFor(entry)?.let { list += it }
         }
-        for (t in templates) if (t.enabled != false) list += HttpGenericProvider(t)
-        list += gd
+        for (t in templates) {
+            val platforms = t.platforms.filterNot { it == "mg" }
+            if (t.enabled != false && platforms.isNotEmpty()) list += HttpGenericProvider(t.copy(platforms = platforms))
+        }
         for (p in list) {
             val prev = providers.find { it.id == p.id }?.health ?: continue
             p.health.playbackOk = prev.playbackOk
@@ -74,7 +75,7 @@ class SourceRegistry(context: Context) {
             val host = lx.hostFor(e.id)
             com.glass.lisn.model.LxEntrySnap(
                 id = e.id, name = e.name, enabled = e.enabled,
-                platforms = host?.sources?.keys?.toList() ?: emptyList(),
+                platforms = host?.sources?.keys?.filterNot { it == "mg" } ?: emptyList(),
                 qualities = host?.sources?.values
                     ?.flatMap { it["qualitys"] as? List<*> ?: emptyList() }
                     ?.mapNotNull { com.glass.lisn.engine.str(it) }?.distinct() ?: emptyList(),
@@ -103,7 +104,7 @@ class SourceRegistry(context: Context) {
     suspend fun getPic(song: Song): String? = withContext(Dispatchers.IO) {
         picLimit.withPermit {
             picCache[song.key]?.let { return@withPermit it }
-            for (o in song.origins) {
+            for (o in song.origins.filterNot { it.platform == "mg" }) {
                 // The first registered lx resolver usually has no cover support. Try the
                 // origin's provider first, then the other compatible providers.
                 val candidates = providers.filter {
@@ -132,12 +133,12 @@ class SourceRegistry(context: Context) {
         if (n.contains("现场") || n.contains("Live", true) || n.contains("演唱会")) return true
         val head = raw.lineSequence().take(6).joinToString("\n")
         return !(head.contains("现场") || head.contains("演唱会") ||
-            Regex("\\bLive\\b", RegexOption.IGNORE_CASE).containsMatchIn(head))
+            Regex("""[（(\[]\s*live(?: version)?\s*[)）\]]""", RegexOption.IGNORE_CASE).containsMatchIn(head))
     }
 
     suspend fun getLyric(song: Song): String? = withContext(Dispatchers.IO) {
-        // 同一平台的所有 provider 依次尝试(lx 源多无歌词能力,须轮到 GD/HTTP 等)
-        for (o in song.origins) {
+        // 优先使用曲目原平台的歌词，不能将不同插件的私有条目混用。
+        for (o in song.origins.filterNot { it.platform == "mg" }) {
             for (p in providers) {
                 if (p.health.status == "disabled") continue
                 if (!p.caps.platforms.contains(o.platform)) continue
@@ -151,25 +152,6 @@ class SourceRegistry(context: Context) {
                 }
             }
         }
-        // 跨平台兜底:播放平台无歌词能力(tx 等)时,按「歌名+歌手」在 GD 搜同名曲取词
-        try {
-            val lrc = withTimeoutMs(12000) { gdLyricFallback(song) }
-            android.util.Log.i("LisnLyric", "gdFallback len=" + (lrc?.length ?: -1))
-            if (!lrc.isNullOrEmpty()) return@withContext lrc
-        } catch (e: Exception) {
-            currentCoroutineContext().ensureActive()
-            android.util.Log.w("LisnLyric", "gdFallback fail=" + e.javaClass.simpleName)
-        }
         null
-    }
-
-    private suspend fun gdLyricFallback(song: Song): String? {
-        val gd = providers.firstOrNull { it.id == "gd" } ?: return null
-        val hits = gd.search(song.name.trim() + " " + song.artist.trim(), 1)
-        val hit = hits.firstOrNull { h -> h.name.contains(song.name.trim()) } ?: return null
-        val o = hit.origins.firstOrNull() ?: return null
-        val lrc = gd.getLyric(o)
-        if (lrc.isNullOrEmpty() || !lyricMatchesSong(lrc, song) || !LrcParser.hasTimeline(lrc)) return null
-        return lrc
     }
 }

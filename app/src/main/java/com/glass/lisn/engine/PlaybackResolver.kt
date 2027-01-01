@@ -31,7 +31,7 @@ internal class PlaybackResolver(private val hedgeMs: Long = 650L, private val pe
         val chain = QUALITY_CHAIN[quality] ?: listOf("320k", "128k")
         val now = System.currentTimeMillis()
         val ordered = providers.filter {
-            it.health.status != "disabled" && it.id !in SourcePolicy.retired && it.id !in exclude.providers && (pinned == null || it.id == pinned)
+            !it.caps.metadataOnly && it.health.status != "disabled" && it.id !in SourcePolicy.retired && it.id !in exclude.providers && (pinned == null || it.id == pinned)
         }
             .sortedBy { p ->
                 val h = p.health
@@ -53,7 +53,7 @@ internal class PlaybackResolver(private val hedgeMs: Long = 650L, private val pe
             val ranked = if (provider.canMatchLegacy) song.origins.sortedByDescending { it.providerId == provider.id }
                 else song.origins
             val origins = ranked.filter { origin ->
-                origin.platform in provider.caps.platforms &&
+                origin.platform != "mg" && origin.platform in provider.caps.platforms &&
                     (provider.kind != "musicfree-plugin" || provider.canMatchLegacy ||
                         (provider.id == origin.providerId && origin.extra.containsKey("__mfItem")))
             }.distinctBy { it.platform to it.songId }

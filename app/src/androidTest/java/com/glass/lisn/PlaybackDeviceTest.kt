@@ -155,7 +155,7 @@ class PlaybackDeviceTest {
         val roster = context.assets.open("musicfree-subscription.json").bufferedReader().use {
             com.glass.lisn.engine.MusicSubscription.decode(it.readText())
         }
-        check(roster.plugins.count { it.id.startsWith("sub-") } == 5)
+        check(roster.plugins.map { it.id }.toSet() == setOf("sub-wy", "sub-tx"))
         val failures = mutableListOf<String>()
         for (plugin in roster.plugins) {
             val file = java.io.File(context.cacheDir, "lisn-qa/${plugin.id}.js")
@@ -172,7 +172,9 @@ class PlaybackDeviceTest {
                 }
             }
         }
-        for (row in com.glass.lisn.engine.lx.ReviewedLx.read(context)) {
+        val lxRows = com.glass.lisn.engine.lx.ReviewedLx.read(context)
+        check(lxRows.single().id == "pack-xinglan")
+        for (row in lxRows) {
             Log.i("LisnQA","loading id=${row.id}")
             val code = java.io.File(context.cacheDir,"lisn-qa/${row.id}.js").readText()
             row.verify(code)

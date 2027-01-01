@@ -18,7 +18,7 @@ class SettingsStore(context: Context) {
 
     init {
         val loaded = SafeStorage.read(file, ::decode)?.settings ?: Settings()
-        retiredPin = loaded.pinnedProviderId?.takeIf { loaded.mode == "manual" && it in SourcePolicy.retired }
+        retiredPin = loaded.pinnedProviderId?.takeIf { loaded.mode == "manual" && SourcePolicy.invalidPin(it) }
         data = if (retiredPin == null && loaded.mode == "manual" && !loaded.pinnedProviderId.isNullOrEmpty()) loaded
             else loaded.copy(mode = "auto", pinnedProviderId = null)
     }

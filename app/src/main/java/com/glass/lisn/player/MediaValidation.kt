@@ -14,7 +14,7 @@ internal object MediaValidation {
         if (notice.containsMatchIn(runCatching { URLDecoder.decode(path, "UTF-8") }.getOrDefault(path))) return true
         if (expectedMs != null && expectedMs in 1..15_000L) return false
         return total == 101_273L && mime in setOf("audio/mpeg", "audio/mp3", "application/octet-stream") &&
-            (provider == "lx:qdy" || (expectedMs ?: 0) >= 30_000L)
+            (provider == "lx:qdy" || provider == "lx:pack-feichangdao" || (expectedMs ?: 0) >= 30_000L)
     }
 
     fun rejectsDuration(expectedMs: Long?, actualMs: Long) =

@@ -28,25 +28,6 @@ data class MfSourceEntry(
     val remoteDate: String? = null
 )
 
-/** keep-alive 的 MusicFree 插件源(搜索走各平台官方接口,取流走后端) */
-val DEFAULT_MF_SOURCES = listOf(
-    MfSourceEntry("xiaowo", "小蜗音乐(酷我)", "kw", true, "Music_Free/xiaowo.js", "Huibq/keep-alive", "master",
-        "https://raw.githubusercontent.com/Huibq/keep-alive/master/Music_Free/xiaowo.js",
-        "https://fastly.jsdelivr.net/gh/Huibq/keep-alive@master/Music_Free/xiaowo.js"),
-    MfSourceEntry("xiaogou", "小蜗·狗(酷狗)", "kg", true, "Music_Free/xiaogou.js", "Huibq/keep-alive", "master",
-        "https://raw.githubusercontent.com/Huibq/keep-alive/master/Music_Free/xiaogou.js",
-        "https://fastly.jsdelivr.net/gh/Huibq/keep-alive@master/Music_Free/xiaogou.js"),
-    MfSourceEntry("xiaoqiu", "小秋音乐(QQ音乐)", "tx", true, "Music_Free/xiaoqiu.js", "Huibq/keep-alive", "master",
-        "https://raw.githubusercontent.com/Huibq/keep-alive/master/Music_Free/xiaoqiu.js",
-        "https://fastly.jsdelivr.net/gh/Huibq/keep-alive@master/Music_Free/xiaoqiu.js"),
-    MfSourceEntry("xiaoyun", "小芸音乐(网易云)", "wy", true, "Music_Free/xiaoyun.js", "Huibq/keep-alive", "master",
-        "https://raw.githubusercontent.com/Huibq/keep-alive/master/Music_Free/xiaoyun.js",
-        "https://fastly.jsdelivr.net/gh/Huibq/keep-alive@master/Music_Free/xiaoyun.js"),
-    MfSourceEntry("xiaomi", "小蜜音乐(咪咕)", "mg", false, "Music_Free/xiaomi.js", "Huibq/keep-alive", "master",
-        "https://raw.githubusercontent.com/Huibq/keep-alive/master/Music_Free/xiaomi.js",
-        "https://fastly.jsdelivr.net/gh/Huibq/keep-alive@master/Music_Free/xiaomi.js")
-)
-
 class MusicFreeManager(context: Context) {
 
     private val dir = File(context.filesDir, "mf-sources").apply { mkdirs() }
@@ -62,8 +43,9 @@ class MusicFreeManager(context: Context) {
     @Synchronized
     fun init() {
         val loaded = SafeStorage.read(configFile, ::decodeConfig)?.entries
-        val list = (loaded?.takeIf { it.isNotEmpty() } ?: DEFAULT_MF_SOURCES).toMutableList()
-        for (d in DEFAULT_MF_SOURCES) if (list.none { it.id == d.id }) list += d
+        val list = loaded.orEmpty().filterNot {
+            it.platform == "mg" || SourcePolicy.excluded("mf:" + it.id)
+        }.toMutableList()
         for (preset in subscription.entries()) {
             val i = list.indexOfFirst { it.id == preset.id }
             if (i == -1) list.add(preset) else list[i] = preset.copy(enabled = list[i].enabled)
@@ -184,7 +166,9 @@ class MusicFreeManager(context: Context) {
         override val name = entry.name
         override val kind = "musicfree-plugin"
         override val canMatchLegacy = entry.id.startsWith("sub-") && manager.subscription.plugins.any { it.id == entry.id }
-        override val caps = SourceCaps(platforms = listOf(entry.platform), qualities = listOf("320k", "128k"), supportsSearch = true)
+        override val caps = SourceCaps(platforms = listOf(entry.platform),
+            qualities = if (canMatchLegacy) emptyList() else listOf("320k", "128k"),
+            supportsSearch = true, metadataOnly = canMatchLegacy)
         override val health = SourceHealth(status = "ok")
 
         override suspend fun search(keyword: String, page: Int): List<Song> {
@@ -223,6 +207,7 @@ class MusicFreeManager(context: Context) {
         override suspend fun resolveUrl(origin: SongOrigin, quality: String) = resolve(origin,quality,null)
         override suspend fun resolveSong(origin: SongOrigin, quality: String, song: Song) = resolve(origin,quality,song)
         private suspend fun resolve(origin: SongOrigin, quality: String, song: Song?): String {
+            check(!caps.metadataOnly && origin.platform != "mg") { "该插件不参与播放" }
             val native = origin.extra["__mfItem"]?.takeIf { origin.providerId == id }
             val item = if (native != null) {
                 jsonToJsonNative(json.parseToJsonElement(native)) as? Map<*,*>
@@ -242,8 +227,10 @@ class MusicFreeManager(context: Context) {
         }
 
         override suspend fun getLyric(origin: SongOrigin): String? {
-            val itemJson = origin.extra["__mfItem"] ?: return null
-            val item = jsonToJsonNative(json.parseToJsonElement(itemJson)) as? Map<*, *> ?: return null
+            if (origin.platform != entry.platform) return null
+            val raw = MusicSubscription.rawItem(origin)
+            val own = raw?.takeIf { origin.providerId == id && (!canMatchLegacy || "_src" in it) }
+            val item = own ?: (if (canMatchLegacy) MusicSubscription.localItem(origin) else null) ?: return null
             return manager.slots.withHost(entry.id) { it.getLyric(item) }
         }
 

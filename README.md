@@ -6,12 +6,13 @@
 - 技术栈:Kotlin 2.4 + Jetpack Compose + Media3/ExoPlayer + QuickJS(quickjs-kt)+ OkHttp + jsoup
 - 项目与 Windows 端独立构建，歌单可通过 JSON 互导。
 
-## v0.2.10
+## v0.2.11
 
-[下载签名 APK](https://github.com/CidneyAurum/lisn-mobile/releases/download/v0.2.10/LISN-v0.2.10.apk) · [核对 SHA-256](https://github.com/CidneyAurum/lisn-mobile/releases/download/v0.2.10/SHA256SUMS.txt)
+[下载签名 APK](https://github.com/CidneyAurum/lisn-mobile/releases/download/v0.2.11/LISN-v0.2.11.apk) · [核对 SHA-256](https://github.com/CidneyAurum/lisn-mobile/releases/download/v0.2.11/SHA256SUMS.txt)
 
-打开“我的 → 音源中心”，点击“启用五平台”接入网易云、QQ 音乐、酷我、酷狗和咪咕的社区插件。另有 7 个 LX 扩展和 9 个可按需启用的 MusicFree 插件。新插件在启用时下载并核对摘要。注册成功只说明接口兼容，完整曲目能否播放取决于来源、地区与授权。
+打开“我的 → 音源中心”，按需启用星澜与检索插件。内置音频播放只保留星澜，网易云、QQ 用于检索、封面与歌词。两个登录入口会交给浏览器或官方应用。登录只对官网会话有效，具体曲目取决于平台授权、账号与地区。
 
+- 自动回退到同一首歌的其他封面，修复旧歌单中的平台编号。退出内置清单的预设不再参与解析，咪咕不参与搜索和播放。
 - 详见[音源清单与验证范围](SOURCES.md)。锁定到已移除来源的用户会恢复为自动选择。
 - 修复本地内容 URI 读取问题，在放行音频前检查已知提示音与明显的曲长错配。
 - 首页、搜索、音乐库和我的四个入口。个人收藏、最近播放和本地文件都可从音乐库进入。
@@ -23,7 +24,7 @@
 
 | 功能 | 状态 |
 | --- | --- |
-| 聚合搜索 | 支持 GD 和 MusicFree 插件，按歌名和歌手归一合并，保留各平台的曲目标识。 |
+| 聚合搜索 | 支持 MusicFree 检索插件，按歌名和歌手归一合并，保留各平台的曲目标识。 |
 | LX 自定义源 | 支持 QuickJS 宿主、按平台选择音质和失败换源。 |
 | **播放模式**(v0.2.0 新增) | ✅ 列表循环/单曲循环(ExoPlayer 无缝)/随机;通知栏·全屏页·设置页同步 |
 | **播放队列**(v0.2.0 新增) | ✅ 全屏播放页队列视图,点击即播,当前曲高亮 |
@@ -85,7 +86,7 @@ Windows 下用 `gradlew.bat`。JDK 17(AGP 8.7.3 / Kotlin 2.4.10)。
 app/src/main/java/com/glass/lisn/
 ├── engine/                    # 音源引擎(对应桌面端 electron/main/sources)
 │   ├── Spi.kt                 # SourceProvider 接口 / 质量链 / ResolveError
-│   ├── GdProvider.kt          # GD音乐台(music-api.gdstudio.xyz)
+│   ├── GdProvider.kt          # 旧版适配器，默认不注册
 │   ├── HttpGenericProvider.kt # HTTP 模板音源
 │   ├── MfShims.kt             # QuickJS 垫片:axios/he/crypto-js/cheerio/qs/big-integer/dayjs/setTimeout
 │   ├── MusicFreeHost.kt       # 插件沙箱宿主(CommonJS 包装 + 顶层 await 取值)

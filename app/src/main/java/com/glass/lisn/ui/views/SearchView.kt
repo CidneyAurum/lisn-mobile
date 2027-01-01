@@ -60,7 +60,7 @@ fun SearchView(vm: AppViewModel) {
     var saveDialog by remember { mutableStateOf(false) }
     var srcFilter by remember { mutableStateOf("all") }
     val platforms = remember(vm.results) {
-        vm.results.flatMap { r -> r.origins.map { o -> o.platform } }.distinct()
+        vm.results.flatMap { r -> r.origins.map { o -> o.platform }.filterNot { it == "mg" } }.distinct()
     }
     val filtered = if (srcFilter == "all") vm.results
     else vm.results.filter { r -> r.origins.any { o -> o.platform == srcFilter } }
@@ -144,7 +144,7 @@ fun SearchView(vm: AppViewModel) {
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val PLAT_LABEL = mapOf("all" to "全部", "wy" to "网易", "kw" to "酷我", "kg" to "酷狗", "tx" to "Q音", "mg" to "咪咕")
+                val PLAT_LABEL = mapOf("all" to "全部", "wy" to "网易", "kw" to "酷我", "kg" to "酷狗", "tx" to "Q音")
                 val tabs = listOf("all") + platforms
                 items(tabs.size) { i ->
                     val pf = tabs[i]

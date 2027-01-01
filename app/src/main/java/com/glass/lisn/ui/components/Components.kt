@@ -28,6 +28,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.fillMaxSize
+import com.glass.lisn.engine.artworkUrls
+import com.glass.lisn.engine.MusicSubscription
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,11 +46,11 @@ import com.glass.lisn.model.Song
 import com.glass.lisn.ui.theme.Text2
 import com.glass.lisn.ui.theme.Text3
 
-/** 平台徽标:wy/kw/kg/tx/mg → 中文 */
+/** 平台徽标:wy/kw/kg/tx → 中文 */
 @Composable
 fun SourceBadge(platform: String, modifier: Modifier = Modifier) {
     val label = when (platform) {
-        "wy" -> "网易"; "kw" -> "酷我"; "kg" -> "酷狗"; "tx" -> "Q音"; "mg" -> "咪咕"
+        "wy" -> "网易"; "kw" -> "酷我"; "kg" -> "酷狗"; "tx" -> "Q音"
         else -> platform
     }
     Box(
@@ -59,7 +64,39 @@ fun SourceBadge(platform: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun CoverThumb(url: String?, size: Int = 48) {
+internal fun SongArtwork(
+    song: Song?,
+    modifier: Modifier = Modifier,
+    placeholder: @Composable () -> Unit = {
+        Icon(Icons.Outlined.MusicNote, null, tint = Text3, modifier = Modifier.size(20.dp))
+    }
+) {
+    val urls = remember(song) { artworkUrls(song) }
+    key(song?.key, urls) {
+        var index by remember { mutableStateOf(0) }
+        val position = index
+        val url = urls.getOrNull(position)
+        var ready by remember(url) { mutableStateOf(false) }
+        LaunchedEffect(url, ready) {
+            if (url != null && !ready && position < urls.lastIndex) {
+                kotlinx.coroutines.delay(1800L)
+                if (index == position && !ready) index++
+            }
+        }
+        Box(modifier, contentAlignment = Alignment.Center) {
+            if (!ready) placeholder()
+            if (url != null) key(url) {
+                AsyncImage(model = url, contentDescription = null, modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { if (index == position) ready = true },
+                    onError = { if (index == position) index++ })
+            }
+        }
+    }
+}
+
+@Composable
+fun CoverThumb(song: Song?, size: Int = 48) {
     Box(
         Modifier
             .size(size.dp)
@@ -67,15 +104,7 @@ fun CoverThumb(url: String?, size: Int = 48) {
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
     ) {
-        if (url.isNullOrEmpty()) {
-            Icon(Icons.Outlined.MusicNote, null, tint = Text3, modifier = Modifier.size(20.dp))
-        } else {
-            AsyncImage(
-                model = url, contentDescription = null,
-                modifier = Modifier.size(size.dp),
-                contentScale = ContentScale.Crop
-            )
-        }
+        SongArtwork(song, Modifier.fillMaxSize())
     }
 }
 
@@ -100,7 +129,7 @@ fun SongRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        CoverThumb(song.picUrl)
+        CoverThumb(song)
         Column(Modifier.weight(1f)) {
             Text(
                 song.name,
@@ -117,7 +146,13 @@ fun SongRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                song.origins.firstOrNull()?.let { SourceBadge(it.platform) }
+                song.origins.firstOrNull { it.platform != "mg" }?.let { origin ->
+                    val handler = androidx.compose.ui.platform.LocalUriHandler.current
+                    val uri = remember(origin) { MusicSubscription.officialSong(origin) }
+                    SourceBadge(origin.platform, if (uri == null) Modifier else Modifier.clickable {
+                        runCatching { handler.openUri(uri) }
+                    })
+                }
             }
         }
         if (onLike != null) IconButton(onClick = { onLike(song) }) {

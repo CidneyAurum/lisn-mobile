@@ -13,7 +13,7 @@ import com.glass.lisn.model.SongOrigin
 import com.glass.lisn.model.Song
 import com.glass.lisn.engine.SourcePolicy
 import com.glass.lisn.engine.jsonToJsonNative
-import java.security.MessageDigest
+import com.glass.lisn.engine.MusicSubscription
 import com.glass.lisn.model.SourceCaps
 import com.glass.lisn.model.SourceHealth
 import kotlinx.coroutines.Dispatchers
@@ -36,44 +36,30 @@ data class LxSourceEntry(
     val reviewedRevision: String? = null
 )
 
-/** 桌面端同款默认 lx 源 */
-val DEFAULT_LX_SOURCES = listOf(
-    LxSourceEntry("huibq", "Huibq 音源", enabled = true, repo = "Huibq/keep-alive", file = "render_api.js", branch = "master",
-        rawUrl = "https://raw.githubusercontent.com/Huibq/keep-alive/master/render_api.js",
-        jsdelivrUrl = "https://fastly.jsdelivr.net/gh/Huibq/keep-alive@master/render_api.js"),
-    LxSourceEntry("qdy", "全豆要聚合音源", enabled = true, repo = "pdone/lx-music-source", file = "qdy/latest.js", branch = "main",
-        rawUrl = "https://raw.githubusercontent.com/pdone/lx-music-source/main/qdy/latest.js",
-        jsdelivrUrl = "https://fastly.jsdelivr.net/gh/pdone/lx-music-source@main/qdy/latest.js"),
-    LxSourceEntry("changqing", "长青 SVIP 音源", enabled = true, repo = "pdone/lx-music-source", file = "changqing/latest.js", branch = "main",
-        rawUrl = "https://raw.githubusercontent.com/pdone/lx-music-source/main/changqing/latest.js",
-        jsdelivrUrl = "https://fastly.jsdelivr.net/gh/pdone/lx-music-source@main/changqing/latest.js"),
-    LxSourceEntry("huanyin", "幻音音源", enabled = true, repo = "pdone/lx-music-source", file = "huanyin/latest.js", branch = "main",
-        rawUrl = "https://raw.githubusercontent.com/pdone/lx-music-source/main/huanyin/latest.js",
-        jsdelivrUrl = "https://fastly.jsdelivr.net/gh/pdone/lx-music-source@main/huanyin/latest.js"),
-    LxSourceEntry("juhe", "聚合 API 音源", enabled = true, repo = "pdone/lx-music-source", file = "juhe/latest.js", branch = "main",
-        rawUrl = "https://raw.githubusercontent.com/pdone/lx-music-source/main/juhe/latest.js",
-        jsdelivrUrl = "https://fastly.jsdelivr.net/gh/pdone/lx-music-source@main/juhe/latest.js"),
-)
-
 /** lx 源歌曲定位:musicInfo 结构由 origin 组装(kg 用 hash,mg 用 copyrightId) */
 fun buildMusicInfo(origin: SongOrigin, song: Song? = null): Map<String, Any?> {
     val raw = origin.extra["__mfItem"]?.let {
         runCatching { jsonToJsonNative(json.parseToJsonElement(it)) as? Map<*, *> }.getOrNull()
     }
     fun field(name: String) = raw?.get(name)?.takeIf { it is String || it is Number }?.toString()?.takeIf { it.isNotBlank() }
-    val mid = if (origin.platform == "tx") field("songmid") ?: field("mid") ?: origin.songId else origin.songId
+    val mid = MusicSubscription.platformId(origin, raw)
     val mi = mutableMapOf<String, Any?>("songmid" to mid, "source" to origin.platform)
     if (origin.platform == "kg") mi["hash"] = origin.hash ?: field("hash") ?: origin.songId
     if (origin.platform == "mg") mi["copyrightId"] = origin.copyrightId ?: field("copyrightId") ?: origin.songId
     if (song != null) {
-        val id = field("id") ?: origin.songId
+        val id = when (origin.platform) {
+            "wy" -> mid
+            "tx" -> field("id")?.takeIf { it.all(Char::isDigit) } ?: mid
+            else -> field("id") ?: origin.songId
+        }
         mi.putAll(mapOf("name" to song.name, "singer" to song.artist, "albumName" to song.album.orEmpty(),
             "album" to song.album.orEmpty(), "id" to id, "mid" to mid, "songId" to id, "durationMs" to song.durationMs))
         if (origin.platform == "kw") mi["rid"] = mid
         if (origin.platform == "tx") {
             val qq = mapOf("mid" to mid, "songid" to id.takeIf { it.all(Char::isDigit) })
             mi["meta"] = qq + ("qq" to qq)
-            mi["strMediaMid"] = field("strMediaMid") ?: field("mediaId") ?: mid
+            val source = (raw?.get("_src") as? Map<*, *>)?.get("qq") as? Map<*, *>
+            mi["strMediaMid"] = (source?.get("mediaMid") as? String) ?: field("strMediaMid") ?: field("mediaId") ?: mid
         }
     }
     return mi
@@ -90,21 +76,19 @@ class LxSourceManager(context: Context) {
     @Volatile var entries: List<LxSourceEntry> = emptyList()
         private set
     private val slots = ScriptSlots<LxScriptHost>(dir)
-    private var retained = emptyList<LxSourceEntry>()
     private val presets = ReviewedLx.read(context)
 
     @Synchronized
     fun init() {
         val loaded = SafeStorage.read(configFile, ::decodeConfig)?.entries
-        val list = (loaded?.takeIf { it.isNotEmpty() } ?: DEFAULT_LX_SOURCES).toMutableList()
-        for (d in DEFAULT_LX_SOURCES) if (list.none { it.id == d.id }) list += d
+        val list = loaded.orEmpty().filterNot {
+            SourcePolicy.excluded("lx:" + it.id) || SourcePolicy.blockedUrl(it.rawUrl)
+        }.toMutableList()
         for (row in presets) {
             val i = list.indexOfFirst { it.id == row.id }
             if (i < 0) list.add(row.asEntry()) else list[i] = row.asEntry().copy(enabled = list[i].enabled)
         }
-        val (inactive,active) = list.partition { "lx:" + it.id in SourcePolicy.retired || SourcePolicy.blockedUrl(it.rawUrl) }
-        retained = inactive
-        entries = active
+        entries = list
         save()
     }
 
@@ -112,7 +96,7 @@ class LxSourceManager(context: Context) {
 
     @Synchronized
     private fun save() {
-        SafeStorage.write(configFile, json.encodeToString(Persist.serializer(), Persist(entries + retained)), ::decodeConfig)
+        SafeStorage.write(configFile, json.encodeToString(Persist.serializer(), Persist(entries)), ::decodeConfig)
     }
 
 
@@ -164,35 +148,13 @@ class LxSourceManager(context: Context) {
     suspend fun rollback(id: String) = change(id, ScriptAction.ROLLBACK)
     suspend fun reload(id: String) = change(id, ScriptAction.LOAD)
 
-    private val reviewed = "d078706ccc26956d9141044c6e5195ba8e833958"
-    suspend fun refreshReviewedSnapshot(): Boolean = withContext(Dispatchers.IO) {
-        val entry = entries.firstOrNull { it.id == "qdy" && it.enabled && it.repo == "pdone/lx-music-source" }
-            ?: return@withContext false
-        val previous = hostFor("qdy") ?: return@withContext false
-        if (entry.reviewedRevision == reviewed) return@withContext false
-        val file = File(dir, "scripts/qdy.js")
-        fun digest(content: ByteArray) = MessageDigest.getInstance("SHA-256").digest(content)
-            .joinToString("") { "%02x".format(it) }
-        val old = "213f73232562b528826dd97601e74212b517014e06fd614b28d8d8aa0dda400c"
-        try {
-            if (!file.isFile || digest(file.readBytes()) != old) return@withContext false
-            val code = com.glass.lisn.engine.httpGetText(
-                "https://raw.githubusercontent.com/pdone/lx-music-source/$reviewed/qdy/latest.js", timeoutMs = 8000)
-            if (digest(code.toByteArray()) != "ee8470a3752be598b1215209b6f4ffd7fd53af67d54a8b458cebe110e5610911" ||
-                previous !== hostFor("qdy") || digest(file.readBytes()) != old) return@withContext false
-            change("qdy", ScriptAction.UPGRADE, code).first
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
-            throw cancel
-        } catch (_: Exception) { false }
-    }
-
-    private suspend fun change(id: String, action: ScriptAction, verified: String? = null): Pair<Boolean, String> {
+    private suspend fun change(id: String, action: ScriptAction): Pair<Boolean, String> {
         if ("lx:$id" in SourcePolicy.retired) return false to "此来源已归档或下架"
         val entry = entries.find { it.id == id && it.enabled } ?: return false to "请先启用该音源"
         return try {
             var version: String? = null
             if (SourcePolicy.blockedUrl(entry.rawUrl)) return false to "此来源已归档或下架"
-            slots.install(id, action, { verified ?: fetchCode(entry) }) { code ->
+            slots.install(id, action, { fetchCode(entry) }) { code ->
                 presets.firstOrNull { it.id == id }?.verify(code)
                 val (name, metaVersion) = parseMeta(code)
                 val candidate = LxScriptHost(id, name ?: entry.name, metaVersion)
@@ -202,8 +164,7 @@ class LxSourceManager(context: Context) {
             }
             synchronized(this) {
                 entries = entries.map {
-                    if (it.id == id) it.copy(localVersion = version, reviewedRevision =
-                        if (id == "qdy" && (verified != null || action == ScriptAction.ROLLBACK)) reviewed else it.reviewedRevision)
+                    if (it.id == id) it.copy(localVersion = version)
                     else it
                 }
                 save()
@@ -232,14 +193,14 @@ class LxSourceManager(context: Context) {
         override val name = entry.name
         override val kind = "lx-script"
         override val caps = SourceCaps(
-            platforms = host.sources.keys.toList(),
-            qualities = host.sources.values.flatMap { it["qualitys"] as? List<*> ?: emptyList() }.mapNotNull { str(it) }.distinct(),
+            platforms = host.sources.keys.filterNot { it == "mg" },
+            qualities = host.sources.filterKeys { it != "mg" }.values.flatMap { it["qualitys"] as? List<*> ?: emptyList() }.mapNotNull { str(it) }.distinct(),
             supportsSearch = false
         )
         override val health = SourceHealth(status = "ok")
 
         override fun supportsQuality(platform: String, quality: String): Boolean =
-            (host.sources[platform]?.get("qualitys") as? List<*>)?.contains(quality) == true
+            platform != "mg" && (host.sources[platform]?.get("qualitys") as? List<*>)?.contains(quality) == true
 
         override suspend fun resolveUrl(origin: SongOrigin, quality: String) = resolve(origin, quality, null)
         override suspend fun resolveSong(origin: SongOrigin, quality: String, song: Song) = resolve(origin, quality, song)

@@ -140,7 +140,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     launch { EngineHub.registry.mf.loadAll(ready) }
                     launch {
                         EngineHub.registry.lx.loadAll(ready)
-                        if (EngineHub.settings.get().autoCheckUpdates && EngineHub.registry.lx.refreshReviewedSnapshot()) ready()
                     }
                 }
                 EngineHub.rebuild()
@@ -348,7 +347,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             manager.setEnabled(entry.id,true)
             if (manager.reload(entry.id).first) count++
         }
-        (count > 0) to "五平台插件已加载 $count / ${selected.size}，播放需实际验证"
+        (count > 0) to "检索插件已加载 $count / ${selected.size}，播放需实际验证"
     }, {_,message -> done(message)})
 
     fun setMfEnabled(id: String, enabled: Boolean) = sourceChange({
@@ -399,6 +398,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun pinSource(id: String?) {
+        if (id != null && com.glass.lisn.engine.SourcePolicy.invalidPin(id)) {
+            showToast("仅支持锁定播放源")
+            return
+        }
         settings = EngineHub.settings.patch(EngineHub.settings.get().copy(
             mode = if (id == null) "auto" else "manual", pinnedProviderId = id
         ))
@@ -426,7 +429,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             id = "http-" + System.currentTimeMillis().toString(36),
             name = name.trim(),
             urlTemplate = urlTemplate.trim(),
-            platforms = listOf("kw", "kg", "tx", "wy", "mg"),
+            platforms = listOf("kw", "kg", "tx", "wy"),
             qualities = listOf("320k", "128k")
         )
         EngineHub.saveTemplates(tpls)

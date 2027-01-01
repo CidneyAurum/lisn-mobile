@@ -65,7 +65,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import com.glass.lisn.ui.components.SongArtwork
 import com.glass.lisn.EngineHub
 import com.glass.lisn.engine.LrcLine
 import com.glass.lisn.engine.LrcParser
@@ -128,7 +128,7 @@ fun NowPlayingSheet(vm: AppViewModel) {
     ) {
         // 沉浸背景:封面铺满 + 重遮罩(叠层,不占布局空间)
         if (!song?.picUrl.isNullOrEmpty()) {
-            AsyncImage(song.picUrl, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            SongArtwork(song, Modifier.matchParentSize()) {}
             Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.86f)))
         }
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
@@ -255,11 +255,7 @@ fun NowPlayingSheet(vm: AppViewModel) {
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (!song?.picUrl.isNullOrEmpty()) {
-                                    AsyncImage(song.picUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                } else {
-                                    RecordArtwork()
-                                }
+                                SongArtwork(song, Modifier.fillMaxSize()) { RecordArtwork() }
                             }
                         }
                     }

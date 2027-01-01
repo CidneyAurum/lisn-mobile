@@ -66,10 +66,15 @@ class MusicFreeHost(private val id: String, private val name: String) : Closeabl
         val itemJson = Json.encodeToString(
             kotlinx.serialization.json.JsonElement.serializer(), anyToJsonElement(musicItem)
         )
-        val r = qjs.evaluate<Map<String, Any?>?>(
+        val r = qjs.evaluate<Any?>(
             "await globalThis.__lisnCall(() => globalThis.__plugin.getLyric($itemJson))"
         )
-        str(r?.get("rawLrc"))
+        when (r) {
+            is String -> r
+            is Map<*, *> -> listOf("rawLrc", "lyric", "lrc", "translation")
+                .firstNotNullOfOrNull { (r[it] as? String)?.takeIf(String::isNotBlank) }
+            else -> null
+        }
     } catch (e: Throwable) {
         android.util.Log.e("LisnMf", "getLyric fail=" + e.javaClass.simpleName)
         null

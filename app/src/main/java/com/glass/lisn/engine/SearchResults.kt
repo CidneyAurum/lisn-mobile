@@ -39,7 +39,11 @@ internal suspend fun searchProviders(
         }.awaitAll()
     }
     currentCoroutineContext().ensureActive()
-    SearchPage(SearchResults.merge(emptyList(), pages.flatten()), pages.sumOf { it.size } >= 20, page)
+    SearchPage(SearchResults.merge(emptyList(), pages.flatten().mapNotNull { song ->
+        val permitted = song.origins.filterNot { it.platform == "mg" }
+        if (permitted.isEmpty() && song.origins.isNotEmpty()) null
+        else if (permitted.size == song.origins.size) song else song.copy(origins = permitted)
+    }), pages.sumOf { it.size } >= 20, page)
 }
 
 object SearchResults {
