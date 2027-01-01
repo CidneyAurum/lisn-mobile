@@ -75,34 +75,33 @@ fun PlayerDock(vm: AppViewModel) {
             }
             Column(Modifier.weight(1f)) {
                 val title = song?.name ?: (localTitle ?: "")
-                val sub = if (song != null) song.artist else "本地音乐"
+                val sub = when {
+                    playback.error != null -> playback.error!!
+                    playback.recovering && (playback.loading || buffering) -> "播放中断，正在恢复"
+                    playback.loading -> "正在连接音源"
+                    buffering -> "正在缓冲"
+                    song?.key?.startsWith("local:") == true || (song == null && localTitle != null) ->
+                        (song?.artist ?: "本地音乐") + (song?.album?.let { " · $it" } ?: "")
+                    else -> (song?.artist ?: "") + (playback.resolveInfo?.substringAfterLast('/')?.let { " · " + it.uppercase() } ?: "")
+                }
                 Text(
                     title,
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                 )
-                Text(sub, style = MaterialTheme.typography.bodySmall, color = Text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sub, style = MaterialTheme.typography.bodySmall, color = if (playback.error != null) MaterialTheme.colorScheme.error else Text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (playback.error != null) {
                 Icon(Icons.Filled.Error, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = {
-                // 进程重启后播放器为空:有队列记忆时点播放 = 重播当前曲
-                if (!isPlaying && !buffering && !playback.loading && song != null &&
-                    (vm.player.durationMs.value <= 0L) && playback.queue.isNotEmpty()
-                ) {
-                    vm.player.play(song, playback.queue, playback.queueIdx)
-                } else {
-                    vm.player.toggle()
-                }
-            }) {
+            IconButton(onClick = { vm.player.toggle() }) {
                 if (buffering || playback.loading) {
                     androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else if (isPlaying) {
-                    Icon(Icons.Filled.Pause, "暂停")
+                    Icon(Icons.Filled.Pause, "暂停", tint = MaterialTheme.colorScheme.primary)
                 } else {
-                    Icon(Icons.Filled.PlayArrow, "播放")
+                    Icon(Icons.Filled.PlayArrow, "播放", tint = MaterialTheme.colorScheme.primary)
                 }
             }
             IconButton(onClick = { vm.player.next() }) {

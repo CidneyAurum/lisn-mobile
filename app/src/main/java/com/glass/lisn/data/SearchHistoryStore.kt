@@ -42,8 +42,7 @@ class SearchHistoryStore(context: Context) {
     }
 
     private fun save() {
-        runCatching {
-            file.writeText(json.encodeToString(ListSerializer(String.serializer()), _items))
-        }
+        // 清空历史时不保留副本，避免已删除的关键词再次出现。
+        runCatching { SafeStorage.replace(file, json.encodeToString(ListSerializer(String.serializer()), _items)) }
     }
 }

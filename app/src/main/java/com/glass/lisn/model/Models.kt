@@ -39,7 +39,12 @@ data class SourceHealth(
     var okCount: Int = 0,
     var failCount: Int = 0,
     var lastError: String? = null,
-    var lastOkAt: Long? = null
+    var lastOkAt: Long? = null,
+    var playbackOk: Int = 0,
+    var playbackFailures: Int = 0,
+    var lastPlaybackFailureKind: String? = null,
+    var lastPlaybackOk: Long = 0,
+    var lastPlaybackFailure: Long = 0
 )
 
 @Serializable
@@ -66,7 +71,9 @@ data class MfEntrySnap(
     val enabled: Boolean,
     val repo: String? = null,
     val version: String? = null,
-    val remoteDate: String? = null
+    val remoteDate: String? = null,
+    val canRollback: Boolean = false,
+    val loadFailed: Boolean = false
 )
 
 @Serializable
@@ -84,7 +91,10 @@ data class LxEntrySnap(
     val enabled: Boolean,
     val platforms: List<String> = emptyList(),
     val qualities: List<String> = emptyList(),
-    val remoteDate: String? = null
+    val remoteDate: String? = null,
+    val localVersion: String? = null,
+    val canRollback: Boolean = false,
+    val loadFailed: Boolean = false
 )
 
 @Serializable
@@ -124,7 +134,9 @@ data class Settings(
     val intervalMs: Long = 2500,
     val autoCheckUpdates: Boolean = true,
     val playMode: String = "loop",
-    val desktopLyrics: Boolean = false
+    val desktopLyrics: Boolean = false,
+    val reliablePlayback: Boolean = true,
+    val pinnedProviderId: String? = null
 )
 
 @Serializable
@@ -133,7 +145,8 @@ data class UserPlaylist(
     val name: String,
     val createdAt: Long,
     val keyword: String? = null,
-    val songs: List<Song> = emptyList()
+    val songs: List<Song> = emptyList(),
+    val cover: String? = null
 )
 
 @Serializable

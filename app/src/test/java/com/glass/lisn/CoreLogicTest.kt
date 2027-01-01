@@ -42,6 +42,13 @@ class LrcParserTest {
 }
 
 class RegistryMergeTest {
+    @Test fun laterProviderCanFillMissingDurationForPreflight() {
+        val a = com.glass.lisn.model.Song("a", "LISN", "QA")
+        val b = a.copy(key = "b", durationMs = 186000)
+        val c = a.copy(key = "c", durationMs = 6020)
+        assertEquals(186000L, SearchResults.merge(listOf(a), listOf(b,c)).single().durationMs)
+        assertEquals(6020L, SearchResults.merge(listOf(c), listOf(b)).single().durationMs)
+    }
     private fun song(name: String, artist: String, provider: String, id: String, pic: String? = null) =
         Song("old-key", name, artist, origins = listOf(SongOrigin(provider, "kw", id)), picUrl = pic)
 

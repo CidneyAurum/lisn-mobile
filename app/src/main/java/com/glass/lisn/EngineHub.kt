@@ -5,6 +5,8 @@ import com.glass.lisn.data.DownloadManager
 import com.glass.lisn.data.SearchHistoryStore
 import com.glass.lisn.data.PlaylistStore
 import com.glass.lisn.data.SettingsStore
+import com.glass.lisn.data.ListeningHistory
+import com.glass.lisn.data.SafeStorage
 import com.glass.lisn.engine.HttpSourceConfig
 import com.glass.lisn.engine.SourceRegistry
 import com.glass.lisn.engine.json
@@ -22,6 +24,8 @@ object EngineHub {
         private set
     lateinit var searchHistory: SearchHistoryStore
         private set
+    lateinit var history: ListeningHistory
+        private set
 
     private val templatesFile by lazy { java.io.File(registryDir(), "http-templates.json") }
 
@@ -30,30 +34,13 @@ object EngineHub {
     @Serializable
     private data class TemplatesFile(val templates: List<HttpSourceConfig>)
 
-    val defaultTemplate = HttpSourceConfig(
-        id = "http-huibq",
-        name = "Huibq 后端(HTTP 模板)",
-        urlTemplate = "https://lxmusicapi.onrender.com/url/{source}/{songId}/{quality}",
-        headers = mapOf("X-Request-Key" to "share-v3"),
-        jsonPath = "url",
-        platforms = listOf("kw", "kg", "tx", "wy", "mg"),
-        qualities = listOf("320k", "128k"),
-        enabled = false
-    )
+    fun loadTemplates(): List<HttpSourceConfig> =
+        SafeStorage.read(templatesFile, ::decodeTemplates)?.templates.orEmpty()
 
-    fun loadTemplates(): List<HttpSourceConfig> {
-        val loaded = runCatching {
-            json.decodeFromString(TemplatesFile.serializer(), templatesFile.readText()).templates
-        }.getOrDefault(emptyList())
-        if (loaded.isEmpty()) {
-            saveTemplates(listOf(defaultTemplate))
-            return listOf(defaultTemplate)
-        }
-        return loaded
-    }
+    private fun decodeTemplates(text: String) = json.decodeFromString(TemplatesFile.serializer(), text)
 
     fun saveTemplates(templates: List<HttpSourceConfig>) {
-        runCatching { templatesFile.writeText(json.encodeToString(TemplatesFile.serializer(), TemplatesFile(templates))) }
+        SafeStorage.write(templatesFile, json.encodeToString(TemplatesFile.serializer(), TemplatesFile(templates)), ::decodeTemplates)
     }
 
     fun rebuild() {
@@ -70,6 +57,7 @@ object EngineHub {
         registry.mode = settings.get().mode
         downloads = DownloadManager(app) { registry }
         searchHistory = SearchHistoryStore(app)
+        history = ListeningHistory(java.io.File(app.filesDir, "recent.json"))
         rebuild()
     }
 }

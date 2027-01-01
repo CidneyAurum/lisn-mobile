@@ -27,10 +27,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class View(val label: String) {
-    DISCOVER("发现"), SEARCH("搜索"), PLAYLISTS("歌单"),
-    DOWNLOADS("下载"), LIBRARY("本地"), SOURCES("音源"), SETTINGS("设置")
+    DISCOVER("首页"), SEARCH("搜索"), LIBRARY("音乐库"), MINE("我的"),
+    PLAYLISTS("歌单"), DOWNLOADS("下载管理"), LOCAL("本地音乐"), RECENT("最近播放"),
+    FAVORITES("我的收藏"), SOURCES("音源中心"), SETTINGS("设置");
+
+    fun tab() = when (this) {
+        LOCAL, DOWNLOADS, PLAYLISTS, RECENT, FAVORITES -> LIBRARY
+        SOURCES, SETTINGS -> MINE
+        else -> this
+    }
 }
 
 /** 全局应用状态(对应桌面端 zustand store) */
@@ -38,10 +47,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val player = PlayerClient(app)
 
-    var view by mutableStateOf(View.DISCOVER)
+    private var screen by mutableStateOf(View.DISCOVER)
+    private var returnTo = View.DISCOVER
+    var activePlaylist by mutableStateOf<String?>(null)
+    var view: View
+        get() = screen
+        set(value) {
+            if (screen == value) return
+            if (screen == View.PLAYLISTS) activePlaylist = null
+            returnTo = if (value.tab() != value) screen.tab() else View.DISCOVER
+            screen = value
+            if (value == View.LIBRARY || value == View.LOCAL) refreshLibrary()
+            if (value == View.SOURCES || value == View.MINE) refreshSources()
+        }
+
+    fun back() {
+        if (nowPlayingOpen) nowPlayingOpen = false
+        else if (view == View.PLAYLISTS && activePlaylist != null) activePlaylist = null
+        else view = returnTo
+    }
+
+    fun openPlaylist(id: String) {
+        view = View.PLAYLISTS
+        activePlaylist = id
+    }
+    val history get() = EngineHub.history.recent
+    val favorites get() = playlists.firstOrNull { it.id == "lisn-favorites" }?.songs.orEmpty()
+    val customPlaylists get() = playlists.filterNot { it.id == "lisn-favorites" }
     var toast by mutableStateOf<String?>(null)
     var nowPlayingOpen by mutableStateOf(false)
     private var toastJob: Job? = null
+    private val playlistLock = Mutex()
 
     // 搜索
     var keyword by mutableStateOf("")
@@ -71,6 +107,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val downloads get() = EngineHub.downloads.queue
 
     init {
+        // 在后台初始化连接池和 TLS 环境，不在第一次点歌时占用解析预算；这里不会发送请求。
+        viewModelScope.launch(Dispatchers.IO) { com.glass.lisn.engine.http.connectionPool }
+        viewModelScope.launch(Dispatchers.IO) { EngineHub.history.load() }
         // 下载完成后自动刷新本地音乐列表
         viewModelScope.launch {
             var lastCompleted = -1
@@ -83,6 +122,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         player.connect()
+        if (EngineHub.settings.retiredPin != null) showToast("原锁定音源当前不可用，已恢复自动选择")
         // 桌面歌词:上次开启且已有悬浮窗权限则自动恢复
         val s0 = EngineHub.settings.get()
         if (s0.desktopLyrics && com.glass.lisn.ui.overlay.DesktopLyricsOverlay.canOverlay(getApplication())) {
@@ -92,8 +132,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshPlaylists()
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                EngineHub.registry.mf.loadAll()
-                EngineHub.registry.lx.loadAll()
+                val ready: suspend () -> Unit = {
+                    EngineHub.rebuild()
+                    withContext(Dispatchers.Main) { refreshSources() }
+                }
+                coroutineScope {
+                    launch { EngineHub.registry.mf.loadAll(ready) }
+                    launch {
+                        EngineHub.registry.lx.loadAll(ready)
+                        if (EngineHub.settings.get().autoCheckUpdates && EngineHub.registry.lx.refreshReviewedSnapshot()) ready()
+                    }
+                }
                 EngineHub.rebuild()
             }
             refreshSources()
@@ -199,7 +248,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Keep at most four cover requests active; publish one result-list update per batch. */
     private fun ensurePics(songs: List<Song>) {
         for (s in songs.take(60)) {
-            if (s.picUrl.isNullOrEmpty() && picPending.add(s.key)) picRequests[s.key] = s
+            if (!s.key.startsWith("local:") && s.picUrl.isNullOrEmpty() && picPending.add(s.key)) picRequests[s.key] = s
         }
         if (picJob?.isActive == true || picRequests.isEmpty()) return
         val version = searchVersion
@@ -236,7 +285,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playLocal(f: LibraryFile) {
-        player.playLocal(f.uri, f.name, f.artist)
+        val items = library.map { it.localSong() }
+        val song = f.localSong()
+        player.play(song, items.ifEmpty { listOf(song) })
+    }
+
+    private fun LibraryFile.localSong() = Song("local:$uri", name, artist, album = if (isFlac) "FLAC" else "MP3")
+
+    fun toggleLike(song: Song) = playlistOperation({ EngineHub.playlists.toggleLike(song) }) {
+        showToast(if (it) "已加入我的收藏" else "已取消收藏")
+    }
+
+    fun clearRecent() {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching { EngineHub.history.clear() }.isSuccess }
+            showToast(if (ok) "已清空最近播放" else "未能清空播放记录")
+        }
     }
 
     // ---------- 音源 ----------
@@ -245,64 +309,77 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         sources = EngineHub.registry.snapshot()
     }
 
-    fun setMfEnabled(id: String, enabled: Boolean) {
+    private fun sourceChange(
+        operation: suspend () -> Pair<Boolean, String>,
+        onDone: (Boolean, String) -> Unit = { _, text -> if (text.isNotBlank()) showToast(text) }
+    ) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val result = operation()
+                    EngineHub.rebuild()
+                    result
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { false to "保存音源设置失败，请检查本地存储" }
+            }
+            refreshSources()
+            onDone(result.first, result.second)
+        }
+    }
+
+    fun enableLxPack(done: (String) -> Unit) = sourceChange({
+        val manager = EngineHub.registry.lx
+        val selected = manager.entries.filter { it.id.startsWith("pack-") }
+        var count = 0
+        for (entry in selected) {
+            if (manager.providerFor(entry) != null) { count++; continue }
+            manager.setEnabled(entry.id,true)
+            if (manager.reload(entry.id).first) count++
+        }
+        (count > 0) to "LX 扩展已加载 $count / ${selected.size}，播放需实际验证"
+    }, {_,message -> done(message)})
+
+    fun enableSubscription(done: (String) -> Unit) = sourceChange({
+        val manager = EngineHub.registry.mf
+        val selected = manager.entries.filter { it.id.startsWith("sub-") }
+        var count = 0
+        for (entry in selected) {
+            if (manager.providerFor(entry) != null) { count++; continue }
+            manager.setEnabled(entry.id,true)
+            if (manager.reload(entry.id).first) count++
+        }
+        (count > 0) to "五平台插件已加载 $count / ${selected.size}，播放需实际验证"
+    }, {_,message -> done(message)})
+
+    fun setMfEnabled(id: String, enabled: Boolean) = sourceChange({
         EngineHub.registry.mf.setEnabled(id, enabled)
-        EngineHub.rebuild()
-        refreshSources()
-        if (enabled) viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                EngineHub.registry.mf.loadAll()
-                EngineHub.rebuild()
-            }
-            refreshSources()
-        }
-    }
+        if (enabled) EngineHub.registry.mf.reload(id) else true to "已停用插件"
+    })
 
-    fun setLxEnabled(id: String, enabled: Boolean) {
+    fun setLxEnabled(id: String, enabled: Boolean) = sourceChange({
         EngineHub.registry.lx.setEnabled(id, enabled)
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                if (enabled) EngineHub.registry.lx.loadAll()
-                EngineHub.rebuild()
-            }
-            refreshSources()
-        }
-    }
+        if (enabled) EngineHub.registry.lx.reload(id) else true to "已停用脚本"
+    })
 
-    fun addLxScript(name: String, url: String, onDone: (String) -> Unit) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val (ok, detail) = EngineHub.registry.lx.addCustom(name, url)
-            EngineHub.rebuild()
-            refreshSources()
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onDone(detail) }
-        }
-    }
+    fun addLxScript(name: String, url: String, onDone: (String) -> Unit) =
+        sourceChange({ EngineHub.registry.lx.addCustom(name, url) }) { _, detail -> onDone(detail) }
 
-    fun upgradeLx(id: String, onDone: (Boolean, String) -> Unit) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val (ok, detail) = EngineHub.registry.lx.upgrade(id)
-            EngineHub.rebuild()
-            refreshSources()
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onDone(ok, detail) }
-        }
-    }
+    fun upgradeLx(id: String, onDone: (Boolean, String) -> Unit) =
+        sourceChange({ EngineHub.registry.lx.upgrade(id) }, onDone)
 
-    fun upgradeMf(id: String, onDone: (Boolean, String) -> Unit) {
-        viewModelScope.launch {
-            val (ok, detail) = withContext(Dispatchers.IO) {
-                val result = EngineHub.registry.mf.upgrade(id)
-                EngineHub.rebuild()
-                result
-            }
-            refreshSources()
-            onDone(ok, detail)
-        }
-    }
+    fun upgradeMf(id: String, onDone: (Boolean, String) -> Unit) =
+        sourceChange({ EngineHub.registry.mf.upgrade(id) }, onDone)
+
+    fun rollbackLx(id: String) = sourceChange({ EngineHub.registry.lx.rollback(id) })
+    fun rollbackMf(id: String) = sourceChange({ EngineHub.registry.mf.rollback(id) })
 
     fun checkUpdates(onDone: () -> Unit) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                try { EngineHub.registry.mf.checkUpdates() }
+                try {
+                    EngineHub.registry.mf.checkUpdates()
+                    EngineHub.registry.lx.checkUpdates()
+                }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { /* Keep cached sources if the update server is unavailable. */ }
                 EngineHub.rebuild()
@@ -313,9 +390,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setMode(mode: String) {
-        EngineHub.registry.mode = mode
-        settings = EngineHub.settings.patch(settings.copy(mode = mode))
+        if (mode == "manual" && settings.pinnedProviderId == null) {
+            view = View.SOURCES
+            showToast("请选择要锁定的音源")
+            return
+        }
+        pinSource(if (mode == "manual") settings.pinnedProviderId else null)
+    }
+
+    fun pinSource(id: String?) {
+        settings = EngineHub.settings.patch(EngineHub.settings.get().copy(
+            mode = if (id == null) "auto" else "manual", pinnedProviderId = id
+        ))
+        EngineHub.registry.mode = settings.mode
+        player.setPinned(id)
         refreshSources()
+        showToast(if (id == null) "已恢复自动选择" else "已锁定音源")
     }
 
     fun setHttpEnabled(id: String, enabled: Boolean) {
@@ -364,67 +454,73 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 设置 ----------
 
     fun patchSettings(p: Settings) {
+        val changed = p.quality != settings.quality
         settings = EngineHub.settings.patch(p)
         EngineHub.registry.mode = settings.mode
+        if (changed) player.qualityChanged()
     }
 
     // ---------- 歌单 ----------
 
-    fun refreshPlaylists() {
-        playlists = EngineHub.playlists.list()
+    private fun <T> playlistOperation(
+        operation: () -> T,
+        failed: (String) -> Unit = { showToast(it) },
+        done: (T) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            playlistLock.withLock {
+                try {
+                    val (result, next) = withContext(Dispatchers.IO) {
+                        operation() to EngineHub.playlists.list()
+                    }
+                    playlists = next
+                    done(result)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { failed("歌单操作失败，请检查文件与可用空间") }
+            }
+        }
     }
 
-    fun createPlaylist(name: String, onDone: (UserPlaylist) -> Unit) {
-        val pl = EngineHub.playlists.create(name)
-        refreshPlaylists()
-        onDone(pl)
-    }
+    fun refreshPlaylists() = playlistOperation({ Unit })
 
-    fun createPlaylistGet(name: String): UserPlaylist {
-        val pl = EngineHub.playlists.create(name)
-        refreshPlaylists()
-        return pl
-    }
+    fun createPlaylist(name: String, onDone: (UserPlaylist) -> Unit) =
+        playlistOperation({ EngineHub.playlists.create(name) }, done = onDone)
 
-    fun exportPlaylistJson(id: String): String? = EngineHub.playlists.exportJson(id)
+    fun createPlaylistWithSong(name: String, song: Song) =
+        playlistOperation({ EngineHub.playlists.create(name, initialSongs = listOf(song)) }) { showToast("已加入歌单") }
 
-    fun importPlaylistJson(text: String) {
-        val (ok, detail) = EngineHub.playlists.importJson(text)
-        refreshPlaylists()
-        showToast(detail)
-    }
+    fun exportPlaylistJson(id: String, onDone: (String) -> Unit) =
+        playlistOperation({ EngineHub.playlists.exportJson(id) }) { text ->
+            if (text == null) showToast("导出失败") else onDone(text)
+        }
 
-    fun renamePlaylist(id: String, name: String) {
-        EngineHub.playlists.rename(id, name)
-        refreshPlaylists()
-    }
+    fun importPlaylistJson(text: String, onResult: (String?) -> Unit) =
+        playlistOperation({ EngineHub.playlists.importJson(text) }, failed = onResult) { (ok, message) ->
+            if (ok) showToast(message)
+            onResult(if (ok) null else message)
+        }
 
-    fun deletePlaylist(id: String) {
-        EngineHub.playlists.delete(id)
-        refreshPlaylists()
-    }
+    fun renamePlaylist(id: String, name: String) = playlistOperation({ EngineHub.playlists.rename(id, name) })
+    fun deletePlaylist(id: String) = playlistOperation({ EngineHub.playlists.delete(id) })
 
-    fun addSongToPlaylist(id: String, song: Song) {
-        val (ok, detail) = EngineHub.playlists.addSong(id, song)
-        refreshPlaylists()
-        showToast(detail)
-    }
+    fun addSongToPlaylist(id: String, song: Song) =
+        playlistOperation({ EngineHub.playlists.addSong(id, song) }) { showToast(it.second) }
 
-    fun removeSongFromPlaylist(id: String, songKey: String) {
-        EngineHub.playlists.removeSong(id, songKey)
-        refreshPlaylists()
-    }
+    fun removeSongFromPlaylist(id: String, songKey: String) =
+        playlistOperation({ EngineHub.playlists.removeSong(id, songKey) })
 
-    fun saveSearchToPlaylist(name: String) {
-        if (results.isEmpty()) return
-        EngineHub.playlists.saveFromSearch(name, keyword, results)
-        refreshPlaylists()
-        showToast("已保存「$name」(${results.size} 首)")
+    fun saveSearchToPlaylist(name: String, list: List<Song> = results) {
+        if (list.isEmpty()) return
+        val query = keyword
+        playlistOperation({ EngineHub.playlists.saveFromSearch(name, query, list) }) {
+            showToast("已保存「$name」(${list.size} 首)")
+        }
     }
 
     // ---------- 下载 ----------
 
     fun enqueueDownload(song: Song) {
+        if (song.key.startsWith("local:")) { showToast("歌曲已在本机"); return }
         EngineHub.downloads.enqueue(song, settings.quality)
         showToast("已加入下载队列(${settings.quality})")
     }

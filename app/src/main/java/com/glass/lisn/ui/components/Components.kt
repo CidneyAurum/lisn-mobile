@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -85,7 +87,9 @@ fun SongRow(
     onPlay: () -> Unit,
     onAddToPlaylist: (Song) -> Unit,
     onDownload: (Song) -> Unit,
-    onRemoveFromPlaylist: ((Song) -> Unit)? = null
+    onRemoveFromPlaylist: ((Song) -> Unit)? = null,
+    favorite: Boolean = false,
+    onLike: ((Song) -> Unit)? = null
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -116,6 +120,12 @@ fun SongRow(
                 song.origins.firstOrNull()?.let { SourceBadge(it.platform) }
             }
         }
+        if (onLike != null) IconButton(onClick = { onLike(song) }) {
+            Icon(if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                if (favorite) "取消收藏" else "收藏",
+                tint = if (favorite) androidx.compose.ui.graphics.Color(0xffffa2bf) else Text2,
+                modifier = Modifier.size(20.dp))
+        }
         IconButton(onClick = { menuOpen = true }) {
             Icon(Icons.Filled.MoreVert, "更多", tint = Text2)
         }
@@ -127,10 +137,10 @@ fun SongRow(
             )
             DropdownMenuItem(
                 text = { Text("加入歌单") },
-                leadingIcon = { Icon(Icons.Filled.PlaylistAdd, null) },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
                 onClick = { menuOpen = false; onAddToPlaylist(song) }
             )
-            DropdownMenuItem(
+            if (!song.key.startsWith("local:")) DropdownMenuItem(
                 text = { Text("下载当前音质") },
                 leadingIcon = { Icon(Icons.Filled.Download, null) },
                 onClick = { menuOpen = false; onDownload(song) }

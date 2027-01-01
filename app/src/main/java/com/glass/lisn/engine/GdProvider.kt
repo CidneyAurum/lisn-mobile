@@ -30,7 +30,7 @@ class GdProvider : SourceProvider {
         val album: String? = null
     )
 
-    private fun gdFetch(params: Map<String, Any?>): Any? {
+    private suspend fun gdFetch(params: Map<String, Any?>): Any? {
         val qs = params.entries.joinToString("&") { "${enc(it.key)}=${enc(it.value.toString())}" }
         val text = httpGetText("$BASE?$qs", headers = mapOf("Referer" to "https://music.gdstudio.xyz/"), timeoutMs = 12000)
         return runCatching { jsonToJsonNative(json.parseToJsonElement(text)) }.getOrDefault(text)
@@ -72,9 +72,9 @@ class GdProvider : SourceProvider {
                     }
                 } catch (e: Exception) {
                     markFail(e)
-                    android.util.Log.w("LisnResolve", "FAIL gd-search ${src.gd} p=$page: ${e.message}")
+                    android.util.Log.w("LisnResolve", "FAIL gd-search ${src.gd} p=$page ${e.javaClass.simpleName}")
                 }
-                android.util.Log.i("LisnResolve", "SEARCH gd ${src.gd} p=$page -> ${out.size} 条 firstKey=${out.firstOrNull()?.key} firstId=${out.firstOrNull()?.origins?.firstOrNull()?.songId}")
+                android.util.Log.i("LisnResolve", "SEARCH gd ${src.gd} p=$page count=${out.size}")
                 out
             }
         }.awaitAll()

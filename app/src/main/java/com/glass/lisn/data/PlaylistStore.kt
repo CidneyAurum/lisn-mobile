@@ -13,19 +13,31 @@ private data class PlaylistFile(val playlists: List<UserPlaylist>)
 class PlaylistStore(context: Context) {
     private val file = java.io.File(context.filesDir, "playlists.json")
 
-    private fun load(): MutableList<UserPlaylist> = runCatching {
-        json.decodeFromString(PlaylistFile.serializer(), file.readText()).playlists
-    }.getOrDefault(mutableListOf()).toMutableList()
+    private fun decode(raw: String) = json.decodeFromString(PlaylistFile.serializer(), raw)
+
+    private fun load() = SafeStorage.read(file, ::decode)?.playlists.orEmpty().toMutableList()
 
     private fun save(list: List<UserPlaylist>) {
-        runCatching { file.writeText(json.encodeToString(PlaylistFile.serializer(), PlaylistFile(list))) }
+        SafeStorage.write(file, json.encodeToString(PlaylistFile.serializer(), PlaylistFile(list)), ::decode)
     }
 
     @Synchronized
     fun list(): List<UserPlaylist> = load()
 
     @Synchronized
-    fun create(name: String, keyword: String? = null): UserPlaylist {
+    fun toggleLike(song: Song): Boolean {
+        val list = load()
+        val i = list.indexOfFirst { it.id == "lisn-favorites" }
+        val current = list.getOrNull(i) ?: UserPlaylist("lisn-favorites", "我的收藏", System.currentTimeMillis())
+        val liked = current.songs.none { it.key == song.key }
+        val songs = if (liked) listOf(song) + current.songs else current.songs.filterNot { it.key == song.key }
+        if (i < 0) list.add(0, current.copy(songs = songs)) else list[i] = current.copy(songs = songs)
+        save(list)
+        return liked
+    }
+
+    @Synchronized
+    fun create(name: String, keyword: String? = null, initialSongs: List<Song> = emptyList()): UserPlaylist {
         val list = load()
         val pl = UserPlaylist(
             id = "pl-" + java.lang.Long.toString(System.currentTimeMillis(), 36) + "-" +
@@ -33,7 +45,7 @@ class PlaylistStore(context: Context) {
             name = name.trim().ifEmpty { "未命名歌单" },
             createdAt = System.currentTimeMillis(),
             keyword = keyword,
-            songs = emptyList()
+            songs = initialSongs
         )
         list.add(0, pl)
         save(list)
@@ -51,7 +63,7 @@ class PlaylistStore(context: Context) {
     @Synchronized
     fun importJson(text: String): Pair<Boolean, String> {
         return try {
-            val pl = json.decodeFromString(UserPlaylist.serializer(), text.trim())
+            val pl = PortablePlaylist.decode(text)
             val list = load()
             var name = pl.name.ifEmpty { "导入的歌单" }
             var n = 2
@@ -62,7 +74,7 @@ class PlaylistStore(context: Context) {
             save(list)
             true to "已导入「$name」(${imported.songs.size} 首)"
         } catch (e: Throwable) {
-            false to "导入失败:${e.message ?: e.toString()}"
+            false to "导入失败，请检查歌单格式和可用空间"
         }
     }
 
@@ -99,11 +111,7 @@ class PlaylistStore(context: Context) {
 
     @Synchronized
     fun saveFromSearch(name: String, keyword: String, songs: List<Song>): UserPlaylist {
-        val pl = create(name, keyword)
-        val list = load()
-        val idx = list.indexOfFirst { it.id == pl.id }
-        if (idx >= 0) { list[idx] = list[idx].copy(songs = songs); save(list) }
-        return pl.copy(songs = songs)
+        return create(name, keyword, songs)
     }
 
     @Synchronized

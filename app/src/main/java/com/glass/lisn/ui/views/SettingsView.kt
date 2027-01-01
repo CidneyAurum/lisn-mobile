@@ -45,7 +45,7 @@ fun SettingsView(vm: AppViewModel) {
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { vm.view = com.glass.lisn.ui.View.DISCOVER }) {
+            IconButton(onClick = { vm.back() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Text2)
             }
             Text("设置", style = MaterialTheme.typography.titleLarge)
@@ -87,24 +87,28 @@ fun SettingsView(vm: AppViewModel) {
         // 解析模式
         SectionCard(
             title = "解析模式",
-            desc = if (s.mode == "auto") "自动:多音源按序竞速,首个成功者播放" else "手动:在音源中心锁定单个音源"
+            desc = if (s.mode == "auto") "优先尝试近期播放成功的音源" else "仅使用你在音源中心锁定的来源"
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (s.mode == "auto") "自动竞速" else "手动锁定",
+                    if (s.mode == "auto") "自动选择" else "手动锁定",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f)
                 )
                 Switch(
                     checked = s.mode == "manual",
-                    onCheckedChange = { manual -> vm.patchSettings(s.copy(mode = if (manual) "manual" else "auto")) },
+                    onCheckedChange = { manual -> vm.setMode(if (manual) "manual" else "auto") },
                     colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary)
                 )
             }
+        }
+
+        SectionCard(title = "播放故障恢复", desc = "自动更换不可用的音源，保留进度。关闭后使用单路播放，便于排查兼容性。") {
+            Switch(checked = s.reliablePlayback, onCheckedChange = { vm.patchSettings(s.copy(reliablePlayback = it)) })
         }
 
         // 桌面歌词

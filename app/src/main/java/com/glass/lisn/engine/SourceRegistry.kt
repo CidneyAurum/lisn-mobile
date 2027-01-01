@@ -18,18 +18,16 @@ class SourceRegistry(context: Context) {
     val gd = GdProvider()
     val lx = com.glass.lisn.engine.lx.LxSourceManager(context)
     val mf = MusicFreeManager(context)
-    var providers: List<SourceProvider> = emptyList()
+    @Volatile var providers: List<SourceProvider> = emptyList()
         private set
-    var mode: String = "auto"
+    @Volatile var mode: String = "auto"
     private var httpTemplates: List<HttpSourceConfig> = emptyList()
     private val picCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val picLimit = Semaphore(4)
 
-    // 解析失败黑名单:provider|platform|quality -> 失败时刻。TTL 内跨歌曲直接跳过,
-    // 避免同一后端故障时对重复条目发起连环注定失败的请求(免费源 503 场景实测 12s -> <1s)
-    private val failCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private val failTtlMs = 60_000L
+    private val resolver = PlaybackResolver()
 
+    @Synchronized
     fun rebuild(templates: List<HttpSourceConfig>) {
         httpTemplates = templates
         val list = mutableListOf<SourceProvider>()
@@ -43,10 +41,30 @@ class SourceRegistry(context: Context) {
         }
         for (t in templates) if (t.enabled != false) list += HttpGenericProvider(t)
         list += gd
+        for (p in list) {
+            val prev = providers.find { it.id == p.id }?.health ?: continue
+            p.health.playbackOk = prev.playbackOk
+            p.health.playbackFailures = prev.playbackFailures
+            p.health.lastPlaybackFailureKind = prev.lastPlaybackFailureKind
+            p.health.lastPlaybackOk = prev.lastPlaybackOk
+            p.health.lastPlaybackFailure = prev.lastPlaybackFailure
+        }
         providers = list
     }
 
-    fun blacklistCount(): Int = failCache.count { System.currentTimeMillis() < it.value }
+    fun blacklistCount(): Int = 0
+
+    fun reportPlayback(result: ResolveResult, success: Boolean, reason: String? = null) {
+        val h = providers.find { it.id == result.providerId }?.health ?: return
+        if (success) {
+            h.lastPlaybackOk = System.currentTimeMillis()
+            h.playbackOk++
+        } else {
+            h.lastPlaybackFailure = System.currentTimeMillis()
+            h.lastPlaybackFailureKind = reason
+            h.playbackFailures++
+        }
+    }
 
     fun snapshot(): SourcesSnapshot = SourcesSnapshot(
         providers = providers.map { ProviderSnapshot(it.id, it.name, it.kind, it.caps, it.health) },
@@ -60,7 +78,8 @@ class SourceRegistry(context: Context) {
                 qualities = host?.sources?.values
                     ?.flatMap { it["qualitys"] as? List<*> ?: emptyList() }
                     ?.mapNotNull { com.glass.lisn.engine.str(it) }?.distinct() ?: emptyList(),
-                remoteDate = e.remoteDate
+                remoteDate = e.remoteDate, localVersion = e.localVersion,
+                canRollback = lx.canRollback(e.id), loadFailed = lx.loadFailed(e.id)
             )
         },
         mfEntries = mf.snapEntries(),
@@ -70,58 +89,15 @@ class SourceRegistry(context: Context) {
     /** Return one merged page; each UI search owns its accumulated pages. */
     suspend fun search(keyword: String, page: Int): com.glass.lisn.model.SearchPage =
         searchProviders(providers, keyword, page) { provider, error ->
-            android.util.Log.w("LisnResolve", "FAIL ${provider.id} search p=$page: ${error.message}")
+            android.util.Log.w("LisnResolve", "FAIL ${provider.id} search p=$page ${error.javaClass.simpleName}")
         }
 
-    private suspend fun tryProvider(
-        p: SourceProvider, song: Song, chain: List<String>
-    ): ResolveResult? {
-        // 插件类源(需要自家 musicItem 数据)只解析自有 origin;
-        // GD/HTTP 模板类按 platform+songId 通用解析,可跨 provider 复用 origin
-        val isPlugin = p.kind == "musicfree-plugin"
-        val origins = song.origins.filter { o ->
-            p.caps.platforms.contains(o.platform) && (!isPlugin || o.providerId == p.id)
-        }
-        if (origins.isEmpty()) return null
-        for (q in chain) {
-            if (!p.caps.qualities.contains(q)) continue
-            for (o in origins) {
-                val key = "${p.id}|${o.platform}|$q"
-                val until = failCache[key]
-                if (until != null && System.currentTimeMillis() < until) {
-                    android.util.Log.d("LisnResolve", "SKIP ${p.id} $q ${o.platform}:${o.songId.take(16)} (TTL 黑名单)")
-                    continue
-                }
-                try {
-                    val url = withTimeoutMs(15000) { p.resolveUrl(o, q) }
-                    failCache.remove(key)
-                    android.util.Log.i("LisnResolve", "OK ${p.id} $q ${o.platform}:${o.songId.take(24)}")
-                    return ResolveResult(url, p.id, o.platform, q)
-                } catch (e: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    failCache[key] = System.currentTimeMillis() + failTtlMs
-                    android.util.Log.w("LisnResolve", "FAIL ${p.id} $q ${o.platform}:${o.songId.take(24)}: ${e.message}")
-                }
-            }
-        }
-        return null
-    }
-
-    /** 质量降级 + 多源按序竞速解析 */
-    suspend fun resolveUrl(song: Song, quality: String, pinnedProviderId: String? = null): ResolveResult = withContext(Dispatchers.IO) {
-        val chain = QUALITY_CHAIN[quality] ?: listOf("320k", "128k")
-        if (mode == "manual" && pinnedProviderId != null) {
-            val p = providers.find { it.id == pinnedProviderId }
-                ?: throw ResolveError("指定音源不存在或未加载", "manual-blocked")
-            tryProvider(p, song, chain)?.let { return@withContext it }
-            throw ResolveError("锁定音源解析失败:${p.health.lastError ?: ""}", "manual-blocked")
-        }
-        for (p in providers) {
-            if (p.health.status == "disabled") continue
-            tryProvider(p, song, chain)?.let { return@withContext it }
-        }
-        val lastErr = providers.mapNotNull { it.health.lastError }.firstOrNull() ?: ""
-        throw ResolveError("所有音源均无法解析" + (if (lastErr.isNotEmpty()) ":$lastErr" else ""))
+    suspend fun resolveUrl(
+        song: Song, quality: String, pinnedProviderId: String? = null,
+        exclude: RouteExclusions = RouteExclusions(), remainingMs: Long = 12_000, reliable: Boolean = true,
+        standby: Boolean = false
+    ): ResolveResult = withContext(Dispatchers.IO) {
+        resolver.resolve(providers, song, quality, pinnedProviderId, exclude, remainingMs, reliable, standby)
     }
 
     suspend fun getPic(song: Song): String? = withContext(Dispatchers.IO) {
@@ -171,7 +147,7 @@ class SourceRegistry(context: Context) {
                     if (!lrc.isNullOrEmpty() && lyricMatchesSong(lrc, song) && LrcParser.hasTimeline(lrc)) return@withContext lrc
                 } catch (e: Exception) {
                     currentCoroutineContext().ensureActive()
-                    android.util.Log.w("LisnLyric", "provider=${p.id} platform=${o.platform} fail: ${e.message}")
+                    android.util.Log.w("LisnLyric", "provider=${p.id} platform=${o.platform} fail=${e.javaClass.simpleName}")
                 }
             }
         }
@@ -182,7 +158,7 @@ class SourceRegistry(context: Context) {
             if (!lrc.isNullOrEmpty()) return@withContext lrc
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            android.util.Log.w("LisnLyric", "gdFallback fail: " + e.message)
+            android.util.Log.w("LisnLyric", "gdFallback fail=" + e.javaClass.simpleName)
         }
         null
     }

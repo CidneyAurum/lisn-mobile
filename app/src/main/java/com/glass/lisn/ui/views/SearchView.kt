@@ -1,6 +1,9 @@
 package com.glass.lisn.ui.views
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,6 +80,8 @@ fun SearchView(vm: AppViewModel) {
             OutlinedTextField(
                 value = kw,
                 onValueChange = { kw = it },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { if (kw.isNotBlank()) vm.doSearch(kw) }),
                 placeholder = { Text("搜索歌曲 / 歌手", color = Text2) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -202,9 +207,11 @@ fun SearchView(vm: AppViewModel) {
                 SongRow(
                     song = song,
                     playing = song.key == playingKey,
-                    onPlay = { vm.play(song, vm.results) },
+                    onPlay = { vm.play(song, filtered) },
                     onAddToPlaylist = { addSong = it },
-                    onDownload = { vm.enqueueDownload(it) }
+                    onDownload = { vm.enqueueDownload(it) },
+                    favorite = vm.favorites.any { it.key == song.key },
+                    onLike = vm::toggleLike
                 )
             }
             if (vm.hasMore) {
@@ -231,12 +238,11 @@ fun SearchView(vm: AppViewModel) {
     // 加歌单对话框
     addSong?.let { song ->
         AddToPlaylistDialog(
-            playlists = vm.playlists,
+            playlists = vm.customPlaylists,
             songName = song.name,
             onDismiss = { addSong = null },
             onCreateNew = { name ->
-                val pl = vm.createPlaylistGet(name)
-                vm.addSongToPlaylist(pl.id, song)
+                vm.createPlaylistWithSong(name, song)
                 addSong = null
             },
             onPick = { pl ->
@@ -253,7 +259,7 @@ fun SearchView(vm: AppViewModel) {
             initial = "「${vm.keyword}」",
             onDismiss = { saveDialog = false },
             onConfirm = { name ->
-                vm.saveSearchToPlaylist(name)
+                vm.saveSearchToPlaylist(name, filtered)
                 saveDialog = false
             }
         )

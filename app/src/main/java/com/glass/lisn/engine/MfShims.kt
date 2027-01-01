@@ -6,7 +6,6 @@ import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.define
 import com.dokar.quickjs.binding.function
-import kotlinx.coroutines.delay
 
 /**
  * MusicFree 插件沙箱垫片。
@@ -16,33 +15,19 @@ import kotlinx.coroutines.delay
  */
 object MfShims {
 
-    private fun log(id: String, level: String, args: Array<Any?>) {
-        val msg = args.joinToString(" ") { a ->
-            when (a) {
-                null -> "null"
-                is Map<*, *>, is List<*> -> a.toString().take(200)
-                else -> str(a) ?: "?"
-            }
-        }
-        LogProvider.log("mf:$id", "$level $msg")
-    }
-
     /** 在 QuickJS 实例上注入全部宿主绑定 + JS 垫片胶水 */
-    fun install(qjs: QuickJs, id: String) {
+    fun install(qjs: QuickJs) {
         // ---------- Kotlin 原生绑定 ----------
         qjs.define("console") {
-            function("log") { args -> log(id, "I", args) }
-            function("warn") { args -> log(id, "W", args) }
-            function("error") { args -> log(id, "E", args) }
+            // 第三方脚本的日志可能携带地址和请求头。
+            function("log") { null }
+            function("warn") { null }
+            function("error") { null }
         }
         qjs.asyncFunction("__httpRequest") { args ->
             val cfg = args.firstOrNull() as? Map<*, *> ?: emptyMap<Any?, Any?>()
             @Suppress("UNCHECKED_CAST")
             httpRequestShim(cfg as Map<String, Any?>)
-        }
-        qjs.asyncFunction("__delay") { args ->
-            delay((num(args.firstOrNull()) ?: 0.0).toLong().coerceIn(0, 60_000))
-            null
         }
         qjs.function("__md5Hex") { a -> md5Hex(str(a[0]) ?: "") }
         qjs.function("__sha1Hex") { a -> sha1Hex(str(a[0]) ?: "") }
@@ -250,24 +235,15 @@ object MfShims {
         'dayjs': dayjs,
         'cheerio': { load: cheerioLoad }
       };
+      G.env = Object.freeze({ getUserVariables: function(){ return {}; }, capabilities: Object.freeze({}) });
       G.require = function(name){
         var m = __modules[name];
         if (!m) throw new Error('LISN 宿主未提供依赖: ' + name);
         return m;
       };
-      G.setTimeout = function(fn, ms){
-        G.__delay(Number(ms) || 0).then(function(){ try { fn(); } catch (e) { G.console.error('setTimeout cb: ' + e); } });
-        return 0;
-      };
-      G.clearTimeout = function(){};
       G.setInterval = function(){ return 0; };
       G.clearInterval = function(){};
       G.Buffer = G.Buffer || { from: function(){ throw new Error('LISN 宿主未提供 Buffer'); } };
     })();
     """.trimIndent()
-}
-
-// android.util.Log 包装(独立对象避免静态依赖问题)
-object LogProvider {
-    fun log(tag: String, msg: String) = android.util.Log.d(tag.take(23), msg.take(500))
 }

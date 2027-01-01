@@ -7,6 +7,11 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
@@ -43,14 +48,27 @@ val http: OkHttpClient by lazy {
         .build()
 }
 
-fun httpGetText(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 15000): String {
+/** 始终在 OkHttp 回调内关闭响应，切歌和超时直接取消底层连接。 */
+internal suspend fun <T> Call.consume(read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWith(Result.failure(e))
+        }
+        override fun onResponse(call: Call, response: Response) {
+            continuation.resumeWith(runCatching { response.use(read) })
+        }
+    })
+}
+
+suspend fun httpGetText(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 15000): String {
     val b = Request.Builder().url(url).header("User-Agent", UA)
     for ((k, v) in headers) b.header(k, v)
     val client = http.newBuilder().callTimeout(timeoutMs + 2000, TimeUnit.MILLISECONDS).build()
-    client.newCall(b.build()).execute().use { res ->
+    return client.newCall(b.build()).consume { res ->
         val body = res.body?.string() ?: ""
-        if (!res.isSuccessful) throw RuntimeException("HTTP ${res.code}: ${body.take(80)}")
-        return body
+        if (!res.isSuccessful) throw RuntimeException("HTTP ${res.code}")
+        body
     }
 }
 
@@ -84,7 +102,7 @@ suspend fun httpRequestShim(cfg: Map<String, Any?>): String {
         b.method(method.uppercase(), body.toRequestBody(ct.toMediaType()))
     }
     val client = http.newBuilder().callTimeout(timeout + 3000, TimeUnit.MILLISECONDS).build()
-    val resp: Map<String, Any?> = client.newCall(b.build()).execute().use { res ->
+    val resp: Map<String, Any?> = client.newCall(b.build()).consume { res ->
         val text = res.body?.string() ?: ""
         val hdrs = mutableMapOf<String, String>()
         for ((k, v) in res.headers.toMultimap()) hdrs[k.lowercase()] = v.firstOrNull() ?: ""

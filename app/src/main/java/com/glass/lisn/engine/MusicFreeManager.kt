@@ -1,6 +1,7 @@
 package com.glass.lisn.engine
 
 import android.content.Context
+import com.glass.lisn.data.SafeStorage
 import com.glass.lisn.model.MfEntrySnap
 import com.glass.lisn.model.Song
 import com.glass.lisn.model.SongOrigin
@@ -49,20 +50,24 @@ val DEFAULT_MF_SOURCES = listOf(
 class MusicFreeManager(context: Context) {
 
     private val dir = File(context.filesDir, "mf-sources").apply { mkdirs() }
-    private val scriptsDir = File(dir, "scripts").apply { mkdirs() }
     private val configFile = File(dir, "mf-config.json")
 
-    var entries: List<MfSourceEntry> = emptyList()
+    @Volatile var entries: List<MfSourceEntry> = emptyList()
         private set
-    private val hosts = mutableMapOf<String, MusicFreeHost>()
+    private val slots = ScriptSlots<MusicFreeHost>(dir, "mf-")
+    private val subscription = context.assets.open("musicfree-subscription.json").bufferedReader().use {
+        MusicSubscription.decode(it.readText())
+    }
 
     @Synchronized
     fun init() {
-        val loaded = runCatching {
-            json.decodeFromString(MfConfig.serializer(), configFile.readText()).entries
-        }.getOrNull()
+        val loaded = SafeStorage.read(configFile, ::decodeConfig)?.entries
         val list = (loaded?.takeIf { it.isNotEmpty() } ?: DEFAULT_MF_SOURCES).toMutableList()
         for (d in DEFAULT_MF_SOURCES) if (list.none { it.id == d.id }) list += d
+        for (preset in subscription.entries()) {
+            val i = list.indexOfFirst { it.id == preset.id }
+            if (i == -1) list.add(preset) else list[i] = preset.copy(enabled = list[i].enabled)
+        }
         entries = list
         save()
     }
@@ -70,78 +75,77 @@ class MusicFreeManager(context: Context) {
     @Serializable
     private data class MfConfig(val entries: List<MfSourceEntry>)
 
+    private fun decodeConfig(raw: String) = json.decodeFromString(MfConfig.serializer(), raw)
+
+    @Synchronized
     private fun save() {
-        runCatching { configFile.writeText(json.encodeToString(MfConfig.serializer(), MfConfig(entries))) }
+        SafeStorage.write(configFile, json.encodeToString(MfConfig.serializer(), MfConfig(entries)), ::decodeConfig)
     }
 
-    private fun scriptFile(id: String) = File(scriptsDir, "mf-$id.js")
 
     private suspend fun fetchCode(entry: MfSourceEntry): String = withContext(Dispatchers.IO) {
         var lastErr: Throwable? = null
         for (u in listOf(entry.rawUrl, entry.jsdelivrUrl)) {
             try {
                 val text = httpGetText(u, headers = mapOf("User-Agent" to "LISN-Android/0.1"), timeoutMs = 16000)
-                if (text.length < 40) throw RuntimeException("内容无效")
+                if (text.length !in 40..2_097_152) throw RuntimeException("内容无效")
+                subscription.verify(entry.id,text)
                 return@withContext text
-            } catch (e: Throwable) { lastErr = e }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { lastErr = e }
         }
         throw lastErr ?: RuntimeException("下载插件脚本失败")
     }
 
-    suspend fun loadAll(): Pair<List<String>, List<Pair<String, String>>> {
+    suspend fun loadAll(onReady: suspend () -> Unit = {}): Pair<List<String>, List<Pair<String, String>>> {
         val ok = mutableListOf<String>()
         val failed = mutableListOf<Pair<String, String>>()
         for (entry in entries) {
-            if (!entry.enabled) continue
-            try {
-                var code = runCatching { scriptFile(entry.id).takeIf { it.length() > 40 }?.readText() }.getOrNull()
-                if (code.isNullOrEmpty()) {
-                    code = fetchCode(entry)
-                    scriptFile(entry.id).writeText(code)
-                }
-                val host = MusicFreeHost(entry.id, entry.name)
-                host.load(code)
-                synchronized(hosts) { hosts[entry.id] = host }
-                ok += entry.id
-                android.util.Log.i("LisnMf", "插件加载成功: ${entry.id} v${host.version ?: "?"}")
-            } catch (e: Throwable) {
-                failed += entry.id to (e.message ?: e.toString())
-                android.util.Log.e("LisnMf", "插件加载失败: ${entry.id}: ${e.message}")
-            }
+            if (!entry.enabled || slots.host(entry.id) != null) continue
+            val (success, message) = reload(entry.id)
+            if (success) ok += entry.id else failed += entry.id to message
+            onReady()
         }
         return ok to failed
     }
 
+    @Synchronized
     fun setEnabled(id: String, enabled: Boolean) {
         entries = entries.map { if (it.id == id) it.copy(enabled = enabled) else it }
-        if (!enabled) synchronized(hosts) { hosts.remove(id)?.close() }
+        if (!enabled) slots.disable(id)
         save()
     }
 
-    suspend fun upgrade(id: String): Pair<Boolean, String> {
-        val entry = entries.find { it.id == id } ?: return false to "未知音源 $id"
+    fun canRollback(id: String) = slots.canRollback(id)
+    fun loadFailed(id: String) = slots.failed(id)
+    suspend fun upgrade(id: String) = change(id, ScriptAction.UPGRADE)
+    suspend fun rollback(id: String) = change(id, ScriptAction.ROLLBACK)
+    suspend fun reload(id: String) = change(id, ScriptAction.LOAD)
+
+    private suspend fun change(id: String, action: ScriptAction): Pair<Boolean, String> {
+        val entry = entries.find { it.id == id && it.enabled } ?: return false to "请先启用该音源"
         return try {
-            val code = fetchCode(entry)
-            runCatching {
-                val backup = File(dir, "backup").apply { mkdirs() }
-                val old = scriptFile(id)
-                if (old.exists()) File(backup, "mf-$id.${System.currentTimeMillis()}.js").writeText(old.readText())
+            val selected = slots.install(id, action, { fetchCode(entry) }) { code ->
+                subscription.verify(id,code)
+                val candidate = MusicFreeHost(id, entry.name)
+                try { candidate.load(code); candidate }
+                catch (e: Throwable) { candidate.close(); throw e }
             }
-            scriptFile(id).writeText(code)
-            val host = MusicFreeHost(id, entry.name)
-            host.load(code)
-            synchronized(hosts) { hosts[id]?.close(); hosts[id] = host }
-            entries = entries.map { if (it.id == id) it.copy(remoteDate = java.time.Instant.now().toString()) else it }
-            save()
-            true to "已升级到最新"
-        } catch (e: Throwable) {
-            false to (e.message ?: e.toString())
+            synchronized(this) {
+                entries = entries.map { if (it.id == id) it.copy(version = selected.version) else it }
+                save()
+            }
+            true to if (action == ScriptAction.ROLLBACK) "已恢复上一版本" else "已加载并验证脚本接口"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false to if (slots.host(id) != null) "更新失败，保留当前音源" else "音源未就绪，请检查脚本或回退"
         }
     }
 
     suspend fun checkUpdates() {
         for (entry in entries) {
-            if (entry.repo.isEmpty()) continue
+            if (!entry.enabled || entry.repo.isEmpty()) continue
             try {
                 val u = "https://api.github.com/repos/${entry.repo}/commits?path=" +
                     java.net.URLEncoder.encode(entry.file, "UTF-8") + "&per_page=1"
@@ -151,7 +155,7 @@ class MusicFreeManager(context: Context) {
                 val commit = first["commit"] as? Map<*, *> ?: continue
                 val date = str(commit["committer"]?.let { (it as? Map<*, *>)?.get("date") })
                     ?: str(commit["author"]?.let { (it as? Map<*, *>)?.get("date") }) ?: continue
-                entries = entries.map { if (it.id == entry.id) it.copy(remoteDate = date) else it }
+                synchronized(this) { entries = entries.map { if (it.id == entry.id) it.copy(remoteDate = date) else it } }
             } catch (_: Throwable) { /* 下次再查 */ }
         }
         save()
@@ -160,14 +164,14 @@ class MusicFreeManager(context: Context) {
     fun snapEntries(): List<MfEntrySnap> = entries.map {
         MfEntrySnap(
             id = it.id, name = it.name, platform = it.platform, enabled = it.enabled,
-            repo = it.repo, version = synchronized(hosts) { hosts[it.id]?.version } ?: it.version,
-            remoteDate = it.remoteDate
+            repo = it.repo, version = slots.host(it.id)?.version ?: it.version,
+            remoteDate = it.remoteDate, canRollback = slots.canRollback(it.id), loadFailed = slots.failed(it.id)
         )
     }
 
     /** 生成该插件的 Provider(未加载返回 null) */
     fun providerFor(entry: MfSourceEntry): SourceProvider? {
-        val host = synchronized(hosts) { hosts[entry.id] } ?: return null
+        val host = slots.host(entry.id) ?: return null
         return MfProvider(entry, host, this)
     }
 
@@ -179,19 +183,20 @@ class MusicFreeManager(context: Context) {
         override val id = "mf:${entry.id}"
         override val name = entry.name
         override val kind = "musicfree-plugin"
+        override val canMatchLegacy = entry.id.startsWith("sub-") && manager.subscription.plugins.any { it.id == entry.id }
         override val caps = SourceCaps(platforms = listOf(entry.platform), qualities = listOf("320k", "128k"), supportsSearch = true)
         override val health = SourceHealth(status = "ok")
 
         override suspend fun search(keyword: String, page: Int): List<Song> {
             val t0 = System.currentTimeMillis()
             return try {
-                val (isEnd, items) = host.searchMusic(keyword, page)
+                val (isEnd, items) = manager.slots.withHost(entry.id) { it.searchMusic(keyword, page) }
                 markOk(System.currentTimeMillis() - t0)
                 items.mapNotNull { it0 ->
                     val it = it0
                     val name = str(it["title"]) ?: str(it["name"]) ?: return@mapNotNull null
                     val artist = str(it["artist"]) ?: "未知歌手"
-                    val songId = str(it["id"]) ?: return@mapNotNull null
+                    val songId = MusicSubscription.trackId(it,entry.platform).takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                     Song(
                         key = (name + "|" + artist.split("/").first()).lowercase(),
                         name = name, artist = artist,
@@ -200,6 +205,7 @@ class MusicFreeManager(context: Context) {
                         origins = listOf(SongOrigin(
                             providerId = id, platform = entry.platform, songId = songId,
                             hash = if (entry.platform == "kg") songId else null,
+                            copyrightId = if (entry.platform == "mg") songId else null,
                             extra = mapOf("__mfItem" to json.encodeToString(
                                 kotlinx.serialization.json.JsonElement.serializer(), anyToJsonElement(it)
                             ))
@@ -209,19 +215,27 @@ class MusicFreeManager(context: Context) {
                 }
             } catch (e: Throwable) {
                 markFail(e)
-                android.util.Log.w("LisnResolve", "FAIL ${id} search '$keyword' p=$page: ${e.message}")
+                android.util.Log.w("LisnResolve", "FAIL ${id} search p=$page ${e.javaClass.simpleName}")
                 emptyList()
             }
         }
 
-        override suspend fun resolveUrl(origin: SongOrigin, quality: String): String {
-            val itemJson = origin.extra["__mfItem"] ?: throw RuntimeException("缺少插件歌曲数据(请重新搜索)")
-            val item = jsonToJsonNative(json.parseToJsonElement(itemJson)) as? Map<*, *> ?: throw RuntimeException("插件歌曲数据损坏")
+        override suspend fun resolveUrl(origin: SongOrigin, quality: String) = resolve(origin,quality,null)
+        override suspend fun resolveSong(origin: SongOrigin, quality: String, song: Song) = resolve(origin,quality,song)
+        private suspend fun resolve(origin: SongOrigin, quality: String, song: Song?): String {
+            val native = origin.extra["__mfItem"]?.takeIf { origin.providerId == id }
+            val item = if (native != null) {
+                jsonToJsonNative(json.parseToJsonElement(native)) as? Map<*,*>
+            } else if (canMatchLegacy && song != null && entry.platform == origin.platform) {
+                val items = manager.slots.withHost(entry.id) { it.searchMusic(song.name + " " + song.artist,1).second }
+                MusicSubscription.match(items,origin,song)
+            } else null
+            if (item == null) throw RuntimeException("缺少与当前曲目匹配的插件条目")
             // MusicFree quality: low=128k high=320k super=flac
             val q = when (quality) { "flac" -> "super"; "320k" -> "high"; else -> "low" }
             val t0 = System.currentTimeMillis()
             try {
-                val url = host.resolveUrl(item, q)
+                val url = manager.slots.withHost(entry.id) { it.resolveUrl(item, q) }
                 markOk(System.currentTimeMillis() - t0)
                 return url
             } catch (e: Throwable) { markFail(e); throw e }
@@ -230,11 +244,11 @@ class MusicFreeManager(context: Context) {
         override suspend fun getLyric(origin: SongOrigin): String? {
             val itemJson = origin.extra["__mfItem"] ?: return null
             val item = jsonToJsonNative(json.parseToJsonElement(itemJson)) as? Map<*, *> ?: return null
-            return host.getLyric(item)
+            return manager.slots.withHost(entry.id) { it.getLyric(item) }
         }
 
         override suspend fun test(): Pair<Boolean, String> = try {
-            val (isEnd, items) = host.searchMusic("晴天", 1)
+            val (isEnd, items) = manager.slots.withHost(entry.id) { it.searchMusic("晴天", 1) }
             (items.isNotEmpty()) to "搜索返回 ${items.size} 条"
         } catch (e: Throwable) {
             false to (e.message ?: e.toString())

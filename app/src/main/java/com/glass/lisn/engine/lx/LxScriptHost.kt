@@ -6,9 +6,11 @@ import android.util.Log
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
+import com.glass.lisn.engine.ScriptTimers
 import com.glass.lisn.engine.UA
 import com.glass.lisn.engine.anyToJsonElement
 import com.glass.lisn.engine.http
+import com.glass.lisn.engine.consume
 import com.glass.lisn.engine.json
 import com.glass.lisn.engine.jsonToJsonNative
 import com.glass.lisn.engine.num
@@ -40,6 +42,7 @@ import javax.crypto.spec.SecretKeySpec
 class LxScriptHost(private val id: String, private val name: String, private val version: String? = null) : AutoCloseable {
 
     private val qjs: QuickJs = QuickJs.create(Dispatchers.IO)
+    private val timers = ScriptTimers()
 
     @Volatile private var requestHandlerInstalled = false
     @Volatile var inited: Boolean = false
@@ -49,10 +52,19 @@ class LxScriptHost(private val id: String, private val name: String, private val
 
     suspend fun run(code: String) {
         installBindings()
+        timers.install(qjs)
         qjs.evaluate<Any?>(LxPrelude.PRELUDE, filename = "lx-shims.js")
         qjs.evaluate<Any?>(LxPrelude.LX_GLOBAL_JS, filename = "lx-global.js")
-        qjs.evaluate<Any?>(code, filename = "lxsource-$id.js")
-        waitInited(6000)
+        // 顶层 Promise 也可能等待网络或长期定时器，不能只给后续的就绪事件计时。
+        val loaded = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+            qjs.evaluate<Any?>(code, filename = "lxsource-$id.js")
+            waitInited(12_000)
+            true
+        }
+        check(loaded == true) { "脚本初始化超时" }
+        check(requestHandlerInstalled && sources.values.any { (it["qualitys"] as? List<*>)?.isNotEmpty() == true }) {
+            "脚本未提供可用音质或取流接口"
+        }
     }
 
     @Synchronized
@@ -75,7 +87,7 @@ class LxScriptHost(private val id: String, private val name: String, private val
         if (!requestHandlerInstalled) throw RuntimeException("脚本未注册 request 处理器: $name")
         val mi = Json.encodeToString(JsonElement.serializer(), anyToJsonElement(musicInfo))
         val url = qjs.evaluate<String>(
-            "await (async () => globalThis.__lxHandle({ source: '${jsStr(source)}', action: 'musicUrl', info: { type: '${jsStr(quality)}', musicInfo: $mi } }))()"
+            "await globalThis.__lisnCall(() => globalThis.__lxHandle({ source: '${jsStr(source)}', action: 'musicUrl', info: { type: '${jsStr(quality)}', musicInfo: $mi } }))"
         )
         if (url.isNullOrEmpty() || !url.startsWith("http")) throw RuntimeException("脚本返回非 URL: $name")
         return url
@@ -84,14 +96,13 @@ class LxScriptHost(private val id: String, private val name: String, private val
     private fun jsStr(s: String): String = s.replace("\\", "\\\\").replace("'", "\\'")
 
     override fun close() {
+        timers.cancelAll()
         runCatching { qjs.close() }
     }
 
     // ---------- 宿主原生绑定 ----------
     private fun installBindings() {
-        qjs.function("__lxLog") { args ->
-            Log.d("lx:$id".take(23), args.joinToString(" ") { str(it) }); null
-        }
+        qjs.function("__lxLog") { null }
         qjs.asyncFunction("__lxRequestAsync") { args ->
             val cfg = args.firstOrNull() as? Map<*, *> ?: emptyMap<Any?, Any?>()
             @Suppress("UNCHECKED_CAST")
@@ -123,9 +134,6 @@ class LxScriptHost(private val id: String, private val name: String, private val
         }
         qjs.function("__lxMarkHandler") { _ -> requestHandlerInstalled = true; null }
         qjs.function(com.glass.lisn.engine.lx.LxPrelude.META_FN) { listOf(id, name, version ?: "") }
-        qjs.asyncFunction("__lxDelay") { args ->
-            delay((num(args.firstOrNull()) ?: 0.0).toLong().coerceIn(0, 60_000)); null
-        }
         qjs.function("__lxHexToB64") { args -> Base64.getEncoder().encodeToString(str(args[0]).hexToBytes()) }
         qjs.function("__lxB64ToHex") { args -> Base64.getDecoder().decode(fixB64(str(args[0]))).toHex() }
     }
@@ -217,7 +225,7 @@ class LxScriptHost(private val id: String, private val name: String, private val
     private fun md5Hex(s: String): String =
         java.security.MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8)).toHex()
 
-    private fun lxHttpRequest(cfg: Map<String, Any?>): Map<String, Any?> {
+    private suspend fun lxHttpRequest(cfg: Map<String, Any?>): Map<String, Any?> {
         var url = str(cfg["url"])
         val method = (str(cfg["method"]).ifEmpty { "GET" }).uppercase()
         val headers = linkedMapOf("User-Agent" to UA)
@@ -242,7 +250,7 @@ class LxScriptHost(private val id: String, private val name: String, private val
         for ((k, v) in headers) builder.header(k, v)
         if (body != null) builder.method(method, body.toRequestBody((headers["Content-Type"] ?: "application/json").toMediaType()))
         val client = http.newBuilder().callTimeout(timeout + 3000, TimeUnit.MILLISECONDS).build()
-        return client.newCall(builder.build()).execute().use { res ->
+        return client.newCall(builder.build()).consume { res ->
             val text = res.body?.string() ?: ""
             val hdrs = linkedMapOf<String, String>()
             for ((k, v) in res.headers.toMultimap()) hdrs[k.lowercase()] = v.firstOrNull() ?: ""

@@ -13,3 +13,8 @@ icon_preview.png
 /LISN-*.apk
 /app/release
 .kotlin/
+/keystore/*.properties
+/keystore/*.p12
+/keystore/*.keystore
+/hs_err_pid*.log
+/replay_pid*.log

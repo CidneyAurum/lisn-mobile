@@ -69,6 +69,7 @@ object SearchResults {
             merged[key] = if (found == null) song.copy(key = key) else found.copy(
                 origins = (found.origins + song.origins).distinctBy { Triple(it.providerId, it.platform, it.songId) },
                 album = found.album ?: song.album,
+                durationMs = found.durationMs?.takeIf { it > 0 } ?: song.durationMs,
                 picUrl = found.picUrl?.takeIf { it.isNotBlank() } ?: song.picUrl
             )
         }

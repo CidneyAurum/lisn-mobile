@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -7,6 +8,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// 签名资料仅保存在本机。缺少凭据时仍可构建 Debug，签名任务会明确失败。
+val signingValues = Properties().apply {
+    val config = rootProject.file("keystore/release.properties")
+    if (config.isFile) config.reader(Charsets.UTF_8).use { load(it) }
+}
+fun signingValue(property: String, env: String): String? =
+    providers.environmentVariable(env).orNull ?: signingValues.getProperty(property)
+
 android {
     namespace = "com.glass.lisn"
     compileSdk = 36
@@ -15,16 +24,17 @@ android {
         applicationId = "com.glass.lisn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.2.6"
+        versionCode = 12
+        versionName = "0.2.10"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         create("release") {
             storeFile = rootProject.file("keystore/lisn-release.jks")
-            storePassword = "lisn2026"
-            keyAlias = "lisn"
-            keyPassword = "lisn2026"
+            storePassword = signingValue("storePassword", "LISN_STORE_PASSWORD")
+            keyAlias = signingValue("keyAlias", "LISN_KEY_ALIAS")
+            keyPassword = signingValue("keyPassword", "LISN_KEY_PASSWORD")
         }
     }
 
@@ -86,4 +96,7 @@ dependencies {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

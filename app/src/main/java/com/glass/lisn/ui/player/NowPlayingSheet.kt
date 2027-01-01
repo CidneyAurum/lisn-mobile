@@ -1,6 +1,18 @@
 package com.glass.lisn.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +30,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -82,7 +95,11 @@ fun NowPlayingSheet(vm: AppViewModel) {
     var showAddDialog by remember { mutableStateOf(false) }
     var lrc by remember(song?.key ?: localTitle) { mutableStateOf<List<LrcLine>>(emptyList()) }
     // 中部区域三态:封面 / 歌词 / 队列
-    var centerTab by remember { mutableStateOf("cover") } // cover | lyric | queue
+    val tabs = listOf("cover", "lyric", "queue")
+    val pager = rememberPagerState(pageCount = { tabs.size })
+    val centerTab = tabs[pager.currentPage]
+    val scope = rememberCoroutineScope()
+    val isLocal = song?.key?.startsWith("local:") ?: (localTitle != null)
     // 切歌/自动跳曲时收起遗留对话框,避免标题错乱
     LaunchedEffect(song?.key ?: localTitle) {
         showSleepDialog = false
@@ -91,6 +108,7 @@ fun NowPlayingSheet(vm: AppViewModel) {
     LaunchedEffect(song?.key ?: localTitle) {
         lrc = emptyList()
         val s = song ?: return@LaunchedEffect
+        if (isLocal) return@LaunchedEffect
         try {
             lrc = withContext(Dispatchers.IO) {
                 EngineHub.registry.getLyric(s)?.let(LrcParser::parse).orEmpty()
@@ -113,230 +131,283 @@ fun NowPlayingSheet(vm: AppViewModel) {
             AsyncImage(song.picUrl, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.86f)))
         }
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp)
-        ) {
-        // 顶部:收起 + 曲名区
-        Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { vm.nowPlayingOpen = false }) {
-                Icon(Icons.Filled.ExpandMore, "收起", tint = Text2)
-            }
-            IconButton(onClick = { showSleepDialog = true }) {
-                Icon(Icons.Filled.Bedtime, "睡眠定时", tint = Text2)
-            }
-            Column(
-                Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull(artist, song?.album?.takeIf { it.isNotBlank() }).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = Text2, maxLines = 1)
-            }
-            IconButton(onClick = { if (song != null) showAddDialog = true }) {
-                Icon(Icons.Filled.PlaylistAdd, "加入歌单", tint = Text2)
-            }
-        }
-
-        // 中部:封面 / 歌词 / 队列
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            when (centerTab) {
-                "lyric" -> Column(
-                    Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xD90D1017))
-                        .padding(horizontal = 8.dp)
-                ) {
-                    LyricSection(vm, lrc)
-                }
-                "queue" -> Column(
-                    Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xD90D1017))
-                        .padding(horizontal = 8.dp)
-                ) {
-                    val queueListState = rememberLazyListState()
-                    LaunchedEffect(playback.queueIdx, centerTab) {
-                        if (centerTab == "queue" && playback.queueIdx >= 0) {
-                            runCatching { queueListState.animateScrollToItem(maxOf(0, playback.queueIdx - 2)) }
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
+            val wide = maxWidth > maxHeight && maxWidth >= 545.dp
+            val header: @Composable () -> Unit = {
+                // 顶部:收起 + 曲名区
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { vm.nowPlayingOpen = false }) {
+                        Icon(Icons.Filled.ExpandMore, "收起", tint = Text2)
+                    }
+                    IconButton(onClick = { showSleepDialog = true }) {
+                        Icon(Icons.Filled.Bedtime, "睡眠定时", tint = Text2)
+                    }
+                    Column(
+                        Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(listOfNotNull(artist, song?.album?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall, color = Text2, maxLines = 1)
+                    }
+                    if (song != null) {
+                        val liked = vm.favorites.any { it.key == song.key }
+                        IconButton(onClick = { vm.toggleLike(song) }) {
+                            Icon(if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                if (liked) "取消收藏" else "收藏", tint = if (liked) Color(0xFFFFA2BF) else Text2)
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "清空队列(" + playback.queue.size + ")",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier
-                                .clickable { vm.player.clearQueue() }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                        )
+                    IconButton(onClick = { if (song != null) showAddDialog = true }, enabled = song != null) {
+                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "加入歌单", tint = Text2)
                     }
-                    LazyColumn(state = queueListState, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (playback.queue.isEmpty()) {
-                            item {
-                                Text("队列是空的", style = MaterialTheme.typography.bodyMedium, color = Text3,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp), textAlign = TextAlign.Center)
+                }
+            }
+            val panels: @Composable (Modifier) -> Unit = { panelModifier ->
+                // 中部:封面 / 歌词 / 队列
+                HorizontalPager(state = pager, modifier = panelModifier, pageSpacing = 14.dp) { page ->
+                  Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    when (tabs[page]) {
+                        "lyric" -> Column(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xD90D1017))
+                                .padding(horizontal = 8.dp)
+                        ) {
+                            LyricSection(vm, lrc)
+                        }
+                        "queue" -> Column(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xD90D1017))
+                                .padding(horizontal = 8.dp)
+                        ) {
+                            val queueListState = rememberLazyListState()
+                            LaunchedEffect(playback.queueIdx, centerTab) {
+                                if (centerTab == "queue" && playback.queueIdx >= 0) {
+                                    runCatching { queueListState.animateScrollToItem(maxOf(0, playback.queueIdx - 2)) }
+                                }
                             }
-                        } else {
-                            items(playback.queue.size) { i ->
-                                val q = playback.queue[i]
-                                val active = i == playback.queueIdx
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val s = playback.queue.getOrNull(i)
-                                            if (s != null) vm.player.play(s, playback.queue, i)
-                                        }
-                                        .padding(vertical = 8.dp, horizontal = 12.dp)
-                                ) {
-                                    Text(
-                                        "${i + 1}. ${q.name}",
-                                        fontSize = if (active) 15.sp else 13.sp,
-                                        color = if (active) MaterialTheme.colorScheme.primary else Text1,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                                    )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            q.artist,
-                                            fontSize = 11.sp,
-                                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else Text3,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        q.durationMs?.let {
-                                            Spacer(Modifier.width(8.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "清空队列(" + playback.queue.size + ")",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .clickable { vm.player.clearQueue() }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+                            LazyColumn(state = queueListState, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (playback.queue.isEmpty()) {
+                                    item {
+                                        Text("队列是空的", style = MaterialTheme.typography.bodyMedium, color = Text3,
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp), textAlign = TextAlign.Center)
+                                    }
+                                } else {
+                                    items(playback.queue.size) { i ->
+                                        val q = playback.queue[i]
+                                        val active = i == playback.queueIdx
+                                        Column(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    val s = playback.queue.getOrNull(i)
+                                                    if (s != null) vm.player.play(s, playback.queue, i)
+                                                }
+                                                .padding(vertical = 8.dp, horizontal = 12.dp)
+                                        ) {
                                             Text(
-                                                formatMs(it),
-                                                fontSize = 10.sp,
-                                                color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else Text3
+                                                "${i + 1}. ${q.name}",
+                                                fontSize = if (active) 15.sp else 13.sp,
+                                                color = if (active) MaterialTheme.colorScheme.primary else Text1,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis
                                             )
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    q.artist,
+                                                    fontSize = 11.sp,
+                                                    color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else Text3,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                q.durationMs?.let {
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text(
+                                                        formatMs(it),
+                                                        fontSize = 10.sp,
+                                                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else Text3
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                        else -> {
+                            Box(
+                                Modifier
+                                    .sizeIn(maxWidth = 280.dp, maxHeight = 280.dp)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!song?.picUrl.isNullOrEmpty()) {
+                                    AsyncImage(song.picUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                } else {
+                                    RecordArtwork()
+                                }
+                            }
+                        }
+                    }
+                  }
+                }
+            }
+            val controls: @Composable () -> Unit = {
+                // 封面/歌词/队列 切换 + 解析信息
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    val quality = vm.settings.quality
+                    if (!isLocal) Text(
+                        quality.uppercase(),
+                        fontSize = 12.sp,
+                        color = Aurora3,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                val next = when (quality) { "128k" -> "320k"; "320k" -> "flac"; else -> "128k" }
+                                vm.patchSettings(vm.settings.copy(quality = next))
+                                vm.showToast("首选音质已切换为 " + next.uppercase())
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    listOf("cover" to "封面", "lyric" to "歌词", "queue" to "队列").forEach { (tab, label) ->
+                        Text(
+                            label,
+                            fontSize = 12.sp,
+                            color = if (centerTab == tab) MaterialTheme.colorScheme.primary else Text2,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { scope.launch { pager.animateScrollToPage(tabs.indexOf(tab)) } }
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
                     }
                 }
-                else -> {
-                    Box(
-                        Modifier
-                            .size(280.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (!song?.picUrl.isNullOrEmpty()) {
-                            AsyncImage(song.picUrl, null, Modifier.size(280.dp), contentScale = ContentScale.Crop)
-                        } else {
-                            Text("♪", fontSize = 64.sp, color = Text3)
+                if (playback.loading || buffering) {
+                    Text(if (playback.recovering) "播放中断，正在恢复" else if (playback.loading) "正在连接音源" else "正在缓冲",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                } else if (isLocal || playback.resolveInfo != null) {
+                    Text(
+                        if (isLocal) "本地音乐" + (song?.album?.let { " · $it" } ?: "")
+                            else playback.resolveInfo.orEmpty().replace("/", " · "),
+                        style = MaterialTheme.typography.labelSmall, color = Text3,
+                        modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center
+                    )
+                }
+                if (playback.error != null) {
+                    Text(
+                        playback.error!!,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center, maxLines = 2
+                    )
+                }
+
+                if (playback.issue != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        androidx.compose.material3.TextButton(onClick = { vm.player.retry() }) { Text("重试") }
+                        if (playback.issue == "locked") {
+                            androidx.compose.material3.TextButton(onClick = { vm.pinSource(null); vm.player.retry() }) { Text("切回自动") }
+                        } else if (playback.issue != "local") {
+                            androidx.compose.material3.TextButton(onClick = {
+                                vm.nowPlayingOpen = false
+                                vm.view = com.glass.lisn.ui.View.SOURCES
+                            }) { Text("更换音源") }
                         }
                     }
                 }
-            }
-        }
 
-        // 封面/歌词/队列 切换 + 解析信息
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            val quality = vm.settings.quality
-            Text(
-                when (quality) { "flac" -> "SQ"; "128k" -> "128K"; else -> "320K" },
-                fontSize = 12.sp,
-                color = Aurora3,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        val next = when (quality) { "128k" -> "320k"; "320k" -> "flac"; else -> "128k" }
-                        vm.patchSettings(vm.settings.copy(quality = next))
-                        vm.showToast("音质切换为 " + next.uppercase() + ",下一首生效")
+                // 进度条(高频状态下放到子组件,避免整页高频重组)
+                ProgressSection(vm)
+
+                // 控制区
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = if (wide) 5.dp else 12.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            val next = when (playMode) { "loop" -> "shuffle"; "shuffle" -> "one"; else -> "loop" }
+                            vm.player.setPlayMode(next)
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            when (playMode) {
+                                "one" -> Icons.Filled.RepeatOne
+                                "shuffle" -> Icons.Filled.Shuffle
+                                else -> Icons.Filled.Repeat
+                            },
+                            when (playMode) {
+                                "one" -> "单曲循环"
+                                "shuffle" -> "随机播放"
+                                else -> "列表循环"
+                            },
+                            modifier = Modifier.size(28.dp),
+                            tint = if (playMode == "loop") Text1 else MaterialTheme.colorScheme.primary
+                        )
                     }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-            Spacer(Modifier.size(6.dp))
-            listOf("cover" to "封面", "lyric" to "歌词", "queue" to "队列").forEach { (tab, label) ->
-                Text(
-                    label,
-                    fontSize = 12.sp,
-                    color = if (centerTab == tab) MaterialTheme.colorScheme.primary else Text2,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { centerTab = tab }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                )
+                    IconButton(onClick = { vm.player.prev() }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Filled.SkipPrevious, "上一曲", tint = Text1, modifier = Modifier.size(34.dp))
+                    }
+                    Box(
+                        Modifier
+                            .size(66.dp)
+                            .clip(RoundedCornerShape(36.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .clickable { vm.player.toggle() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (buffering || playback.loading) CircularProgressIndicator(Modifier.size(30.dp), color = MaterialTheme.colorScheme.background, strokeWidth = 3.dp)
+                        else Icon(
+                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            "播放/暂停",
+                            tint = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+                    IconButton(onClick = { vm.player.next() }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Filled.SkipNext, "下一曲", tint = Text1, modifier = Modifier.size(34.dp))
+                    }
+                    IconButton(onClick = { scope.launch { pager.animateScrollToPage(if (centerTab == "queue") 0 else 2) } },
+                        modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, "播放队列",
+                            tint = if (centerTab == "queue") MaterialTheme.colorScheme.primary else Text1, modifier = Modifier.size(26.dp))
+                    }
+                }
             }
-        }
-        if (playback.resolveInfo != null) {
-            Text(
-                "来源:${playback.resolveInfo}",
-                style = MaterialTheme.typography.labelSmall, color = Text3,
-                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center
-            )
-        }
-        if (playback.error != null) {
-            Text(
-                playback.error!!,
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center, maxLines = 2
-            )
-        }
-
-        // 进度条(高频状态下放到子组件,避免整页高频重组)
-        ProgressSection(vm)
-
-        // 控制区
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 18.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = {
-                    val next = when (playMode) { "loop" -> "shuffle"; "shuffle" -> "one"; else -> "loop" }
-                    vm.player.setPlayMode(next)
-                },
-                modifier = Modifier.size(56.dp)
-            ) {
-                Icon(
-                    when (playMode) {
-                        "one" -> Icons.Filled.RepeatOne
-                        "shuffle" -> Icons.Filled.Shuffle
-                        else -> Icons.Filled.Repeat
-                    },
-                    when (playMode) {
-                        "one" -> "单曲循环"
-                        "shuffle" -> "随机播放"
-                        else -> "列表循环"
-                    },
-                    modifier = Modifier.size(28.dp),
-                    tint = if (playMode == "loop") Text1 else MaterialTheme.colorScheme.primary
-                )
+            if (wide) {
+                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    panels(Modifier.weight(0.9f).fillMaxHeight().padding(vertical = 14.dp))
+                    Column(Modifier.weight(1.2f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center) {
+                        header()
+                        Spacer(Modifier.height(16.dp))
+                        controls()
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    header()
+                    panels(Modifier.weight(1f).fillMaxWidth())
+                    controls()
+                }
             }
-            IconButton(onClick = { vm.player.prev() }, modifier = Modifier.size(56.dp)) {
-                Icon(Icons.Filled.SkipPrevious, "上一曲", modifier = Modifier.size(36.dp))
-            }
-            Box(
-                Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(36.dp))
-                    .background(MaterialTheme.colorScheme.primary)
-                    .clickable { vm.player.toggle() },
-                contentAlignment = Alignment.Center
-            ) {
-                if (buffering || playback.loading) CircularProgressIndicator(Modifier.size(30.dp), color = MaterialTheme.colorScheme.background, strokeWidth = 3.dp)
-                else Icon(
-                    if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    "播放/暂停",
-                    tint = MaterialTheme.colorScheme.background,
-                    modifier = Modifier.size(38.dp)
-                )
-            }
-            IconButton(onClick = { vm.player.next() }, modifier = Modifier.size(56.dp)) {
-                Icon(Icons.Filled.SkipNext, "下一曲", modifier = Modifier.size(36.dp))
-            }
-        }
         }
     }
 
@@ -346,12 +417,11 @@ fun NowPlayingSheet(vm: AppViewModel) {
 
     if (showAddDialog) song?.let { target ->
         com.glass.lisn.ui.views.dialogs.AddToPlaylistDialog(
-            playlists = vm.playlists,
+            playlists = vm.customPlaylists,
             songName = target.name,
             onDismiss = { showAddDialog = false },
             onCreateNew = { name ->
-                val pl = vm.createPlaylistGet(name)
-                vm.addSongToPlaylist(pl.id, target)
+                vm.createPlaylistWithSong(name, target)
                 showAddDialog = false
             },
             onPick = { pl ->

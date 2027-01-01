@@ -9,7 +9,6 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
-import com.glass.lisn.engine.json
 import com.glass.lisn.model.Song
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +26,8 @@ import kotlinx.coroutines.withContext
 /** 服务 ⇄ UI 的会话命令 */
 object SessionCommands {
     const val PLAY = "glass.play"
+    const val RETRY = "glass.retry"
+    const val QUALITY = "glass.quality"
     const val PLAY_LOCAL = "glass.playLocal"
     const val PREV = "glass.prev"
     const val NEXT = "glass.next"
@@ -43,6 +44,9 @@ data class PlaybackState(
     val queueIdx: Int = -1,
     val loading: Boolean = false,
     val error: String? = null,
+    val issue: String? = null,
+    val pinned: String? = null,
+    val recovering: Boolean = false,
     val resolveInfo: String? = null
 )
 
@@ -74,8 +78,42 @@ class PlayerClient(context: Context) {
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var ticker: Job? = null
-    private var lastQueueJson: String? = null
     private var closed = false
+    private var pendingPlay: ((MediaController) -> Unit)? = null
+    private var selection: ((MediaController) -> Unit)? = null
+    private var dispatchSelection: Job? = null
+    private var pendingPin: String? = null
+    private var pinChanged = false
+
+    private fun whenConnected(action: (MediaController) -> Unit) {
+        if (closed) return
+        val c = controller
+        if (c != null) { action(c); return }
+        pendingPlay = action
+        _playback.value = _playback.value.copy(loading = true, error = null)
+        connect()
+    }
+
+    // 同一轮主线程消息内只发出最后一次选择。避免瞬间启动多次解析和媒体通知。
+    private fun selectMedia(action: (MediaController) -> Unit) {
+        if (closed) return
+        if (controller == null) { whenConnected(action); return }
+        selection = action
+        if (dispatchSelection != null) return
+        dispatchSelection = scope.launch {
+            dispatchSelection = null
+            val last = selection
+            selection = null
+            if (last != null) whenConnected(last)
+        }
+    }
+
+    private fun cancelSelection() {
+        selection = null
+        pendingPlay = null
+        dispatchSelection?.cancel()
+        dispatchSelection = null
+    }
 
     fun connect() {
         if (closed) return
@@ -97,8 +135,16 @@ class PlayerClient(context: Context) {
                 controllerFuture = null
                 syncPlayerState()
                 startTicker()
+                if (pinChanged) setPinned(pendingPin)
+                val action = pendingPlay
+                pendingPlay = null
+                controller?.let { action?.invoke(it) }
             } catch (e: Throwable) {
-                if (!future.isCancelled) android.util.Log.e("PlayerClient", "连接播放服务失败", e)
+                if (!future.isCancelled) {
+                    android.util.Log.e("PlayerClient", "连接播放服务失败", e)
+                    _playback.value = _playback.value.copy(loading = false, error = "播放服务未连接，请重试")
+                }
+                pendingPlay = null
                 controllerFuture = null
             }
         }, ContextCompat.getMainExecutor(appContext))
@@ -174,33 +220,41 @@ class PlayerClient(context: Context) {
 
     // ---------- 命令 ----------
 
-    fun play(song: Song, queue: List<Song>, index: Int = -1) {
-        val c = controller ?: return
-        val encodedQueue = lastQueueJson?.takeIf { queue == _playback.value.queue }
-            ?: json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Song.serializer()), queue)
-        val args = Bundle().apply {
-            putString("song", json.encodeToString(Song.serializer(), song))
-            putString("queue", encodedQueue)
-            putInt("index", index)
-        }
+    fun play(song: Song, queue: List<Song>, index: Int = -1) = selectMedia { c ->
+        val args = Bundle().apply { putLong("queueId", playbackQueues.offer(song, queue, index)) }
         c.sendCustomCommand(SessionCommand(SessionCommands.PLAY, Bundle.EMPTY), args)
     }
 
-    fun playLocal(uri: String, title: String, artist: String) {
-        val c = controller ?: return
+    fun playLocal(uri: String, title: String, artist: String) = selectMedia { c ->
         val args = Bundle().apply {
             putString("uri", uri); putString("title", title); putString("artist", artist)
         }
         c.sendCustomCommand(SessionCommand(SessionCommands.PLAY_LOCAL, Bundle.EMPTY), args)
     }
 
+    fun retry() = selectMedia { c ->
+        c.sendCustomCommand(SessionCommand(SessionCommands.RETRY, Bundle.EMPTY), Bundle.EMPTY)
+    }
+
+    fun qualityChanged() {
+        controller?.sendCustomCommand(SessionCommand(SessionCommands.QUALITY, Bundle.EMPTY), Bundle.EMPTY)
+    }
+
     fun toggle() {
+        if (pendingPlay != null || selection != null) {
+            cancelSelection()
+            controller?.pause()
+            _playback.value = _playback.value.copy(loading = false)
+            return
+        }
+        if (controller == null) { whenConnected { toggle() }; return }
         val c = controller?.takeIf { it.isCommandAvailable(Player.COMMAND_PLAY_PAUSE) } ?: return
         val state = _playback.value
         val song = state.queue.getOrNull(state.queueIdx)
+        if (state.issue != null && !state.loading) { retry(); return }
         if (c.playbackState == Player.STATE_IDLE && !state.loading) {
             if (song != null) {
-                play(song, state.queue, state.queueIdx)
+                retry()
             } else if (c.mediaItemCount > 0) {
                 c.prepare()
                 c.play()
@@ -221,13 +275,18 @@ class PlayerClient(context: Context) {
     fun prev() { controller?.sendCustomCommand(SessionCommand(SessionCommands.PREV, Bundle.EMPTY), Bundle.EMPTY) }
 
     fun setPinned(pinned: String?) {
+        pendingPin = pinned
+        pinChanged = controller == null
+        if (pinChanged) { connect(); return }
         val args = Bundle().apply { putString("pinned", pinned) }
         controller?.sendCustomCommand(SessionCommand(SessionCommands.SET_PINNED, Bundle.EMPTY), args)
     }
 
-    /** minutes<=0 取消定时 */
     fun clearQueue() {
-        controller?.sendCustomCommand(SessionCommand(SessionCommands.CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
+        cancelSelection()
+        whenConnected { c ->
+            c.sendCustomCommand(SessionCommand(SessionCommands.CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
+        }
     }
 
     fun setSleepTimer(minutes: Int) {
@@ -242,17 +301,15 @@ class PlayerClient(context: Context) {
 
     /** 控制器侧接收服务广播(在 service 中回调,见 PlaybackService.stateBroadcast) */
     fun onStateBroadcast(args: Bundle) {
-        val queueJson = args.getString("queue")
-        val queue = if (queueJson == null || queueJson == lastQueueJson) _playback.value.queue else {
-            runCatching {
-                json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Song.serializer()), queueJson)
-            }.getOrNull()?.also { lastQueueJson = queueJson } ?: _playback.value.queue
-        }
+        val queue = playbackQueues.read(args.getLong("revision", -1)) ?: return
         _playback.value = PlaybackState(
             queue = queue,
             queueIdx = args.getInt("index", -1),
             loading = args.getBoolean("loading", false),
             error = args.getString("error"),
+            issue = args.getString("issue"),
+            pinned = args.getString("pinned"),
+            recovering = args.getBoolean("recovering", false),
             resolveInfo = args.getString("resolve")
         )
         _currentLocalTitle.value = args.getString("localTitle")
@@ -261,6 +318,7 @@ class PlayerClient(context: Context) {
 
     suspend fun release() {
         withContext(Dispatchers.Main) {
+            cancelSelection()
             ticker?.cancel()
             ticker = null
             val pending = controllerFuture
@@ -277,6 +335,7 @@ class PlayerClient(context: Context) {
     fun close() {
         if (closed) return
         closed = true
+        pendingPlay = null
         scope.launch(Dispatchers.Main.immediate) {
             try { release() } finally { scope.cancel() }
         }

@@ -90,11 +90,6 @@ object LxPrelude {
         }
       };
       G.lx.utils.zlib.inflate = function(b){ return Promise.resolve(new G.Buffer(G.__lxZlibInflate(G.__toHex(b)))); };
-      G.setTimeout = function(fn, ms){
-        G.__lxDelay(Number(ms) || 0).then(function(){ try { fn(); } catch (e) { G.__lxLog('timer cb: ' + e); } });
-        return 0;
-      };
-      G.clearTimeout = function(){};
       G.setInterval = function(){ return 0; };
       G.clearInterval = function(){};
     })();

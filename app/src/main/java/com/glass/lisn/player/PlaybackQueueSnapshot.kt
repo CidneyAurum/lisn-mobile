@@ -9,13 +9,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /** Queue file codec, including the double-encoded queue used by earlier releases. */
-internal data class PlaybackQueueSnapshot(val queue: List<Song>, val index: Int) {
+internal data class PlaybackQueueSnapshot(val queue: List<Song>, val index: Int, val positionMs: Long = 0L) {
     fun encode(): String = buildJsonObject {
         put("queue", codec.encodeToJsonElement(songListSerializer, queue))
         put("index", index)
+        put("positionMs", positionMs)
     }.toString()
 
     companion object {
@@ -31,7 +33,8 @@ internal data class PlaybackQueueSnapshot(val queue: List<Song>, val index: Int)
             require(queueElement is JsonArray) { "Invalid queue" }
             val queue = codec.decodeFromJsonElement(songListSerializer, queueElement)
             val index = obj["index"]?.jsonPrimitive?.intOrNull ?: -1
-            return PlaybackQueueSnapshot(queue, index.coerceIn(-1, queue.lastIndex))
+            return PlaybackQueueSnapshot(queue, index.coerceIn(-1, queue.lastIndex),
+                obj["positionMs"]?.jsonPrimitive?.longOrNull?.coerceAtLeast(0L) ?: 0L)
         }
 
         /** A stale UI index must never select another song or prevent playback entirely. */

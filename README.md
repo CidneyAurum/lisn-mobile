@@ -1,32 +1,45 @@
 # 聆 LISN Mobile
 
-桌面端「聆 LISN」(Electron)的安卓原生移植版 —— GitHub 免费音源聚合播放器。
+「聆 LISN」的 Android 原生客户端，可播放本地音乐和已获授权的在线内容。
 
 - 包名:`com.glass.lisn` · minSdk 26(Android 8.0)· targetSdk 35
 - 技术栈:Kotlin 2.4 + Jetpack Compose + Media3/ExoPlayer + QuickJS(quickjs-kt)+ OkHttp + jsoup
-- 与桌面端完全解耦:独立工程、独立数据,桌面端 `D:\Switch\glass-music` 不被读取或修改(逻辑为按源码重写)
+- 项目与 Windows 端独立构建，歌单可通过 JSON 互导。
+
+## v0.2.10
+
+[下载签名 APK](https://github.com/CidneyAurum/lisn-mobile/releases/download/v0.2.10/LISN-v0.2.10.apk) · [核对 SHA-256](https://github.com/CidneyAurum/lisn-mobile/releases/download/v0.2.10/SHA256SUMS.txt)
+
+打开“我的 → 音源中心”，点击“启用五平台”接入网易云、QQ 音乐、酷我、酷狗和咪咕的社区插件。另有 7 个 LX 扩展和 9 个可按需启用的 MusicFree 插件。新插件在启用时下载并核对摘要。注册成功只说明接口兼容，完整曲目能否播放取决于来源、地区与授权。
+
+- 详见[音源清单与验证范围](SOURCES.md)。锁定到已移除来源的用户会恢复为自动选择。
+- 修复本地内容 URI 读取问题，在放行音频前检查已知提示音与明显的曲长错配。
+- 首页、搜索、音乐库和我的四个入口。个人收藏、最近播放和本地文件都可从音乐库进入。
+- 全屏播放页可左右滑动切换封面、歌词、队列，横屏采用分栏布局。
+- 新增按歌曲隔离的候选淘汰、播放器错误恢复、音源锁定和独立脚本回退。
+- 使用与 Windows 端相同的规则样本和本地测试音。复测见 [播放维护说明](PLAYBACK.md)。
 
 ## 功能对照(桌面端 → 安卓端)
 
 | 功能 | 状态 |
 | --- | --- |
-| 聚合搜索(GD音乐台 netease/kuwo + 4 个 MusicFree 插件 kw/kg/tx/wy) | ✅ 多源并发,name|artist 归一合并,翻页累计 |
-| **lx-music 自定义源**(v0.2.0 新增) | ✅ QuickJS 协议宿主:EVENT_NAMES/on/send/request/utils.crypto(AES/MD5/RSA)/zlib/Buffer 垫片;huibq/ikun/全豆要/六音,音源中心在线升级 |
+| 聚合搜索 | 支持 GD 和 MusicFree 插件，按歌名和歌手归一合并，保留各平台的曲目标识。 |
+| LX 自定义源 | 支持 QuickJS 宿主、按平台选择音质和失败换源。 |
 | **播放模式**(v0.2.0 新增) | ✅ 列表循环/单曲循环(ExoPlayer 无缝)/随机;通知栏·全屏页·设置页同步 |
 | **播放队列**(v0.2.0 新增) | ✅ 全屏播放页队列视图,点击即播,当前曲高亮 |
-| **解析韧性**(v0.2.0 新增) | ✅ 失败源 60s TTL 黑名单 + 失败自动顺序跳下一首(整队失败才停) |
+| 播放故障恢复 | 失败记录限于当前曲，最多尝试四份资源。耗尽后保留队列并提供重试。 |
 | **搜索历史**(v0.2.0 新增) | ✅ 本地持久化 30 条,发现页快速复搜/清空 |
 | **睡眠定时器**(v0.2.0 新增) | ✅ 15/30/60 分钟自动暂停 |
 | **队列持久化**(v0.2.2 新增) | ✅ 重启恢复上次播放队列,空播放器点播放自动重播当前曲 |
-| **每日推荐一键播放**(v0.2.2 新增) | ✅ 卡片播放键直接搜词播首曲 |
+| 每日推荐 | 查看轮换歌手的搜索结果，或使用私人漫游播放。 |
 | **歌单批量下载**(v0.2.2 新增) | ✅ 歌单详情下载前 5 首(节流批量入队) |
 | **搜索结果平台筛选**(v0.2.2 新增) | ✅ 按来源 chips 一键筛选 |
 | **队列自动滚动**(v0.2.2 新增) | ✅ 队列视图打开/切歌时自动滚到当前曲 |
-| **音质快切**(v0.2.2 新增) | ✅ 全屏页 128K/320K/SQ 循环,下一首即生效 |
+| 音质快切 | 当前在线歌曲按原进度重新准备，保留用户暂停意图。 |
 | **发布混淆**(v0.2.2 新增) | ✅ APK 18.2MB → 6.2MB,ProGuard 规则覆盖 QuickJS/序列化 |
 | 多源解析(质量链 flac→320k→128k 降级 + 音源顺序竞速 / 手动锁定) | ✅ |
 | MusicFree 插件宿主(CommonJS + axios/he/crypto-js/cheerio/qs/big-integer/dayjs 垫片) | ✅ QuickJS 沙箱,脚本 keep-alive 仓库自动下载/缓存/升级 |
-| HTTP 模板音源(如 Huibq 后端) | ✅ 默认模板 + 应用内添加 |
+| HTTP 模板音源 | 可在应用内添加自己的模板，授权信息只用于用户配置的请求。 |
 | 后台播放 + 通知栏控制 | ✅ Media3 MediaSessionService,自定义上一曲/下一曲按钮 |
 | 播放队列自动连播 | ✅ 服务侧队列,播完自动切下一曲 |
 | 歌词(LRC 同步滚动) | ✅ 兼容 `[mm:ss.xx]` 与酷我 `[ss.xx]` 时间戳,点行跳转 |
@@ -38,7 +51,7 @@
 | 设置(默认音质/解析模式/自动检查更新) | ✅ |
 | 每日推荐 / 热搜词 | ✅ 与桌面端同池同哈希 |
 
-未移植(桌面端也属预留接口):lx 源脚本运行器(`lx-runner`)、ID3 标签写入。
+本地库使用 Android 媒体库元数据。桌面端 ID3 写入逻辑仅用于 Windows。
 
 ## 构建与安装
 
@@ -51,7 +64,7 @@
 
 Windows 下用 `gradlew.bat`。JDK 17(AGP 8.7.3 / Kotlin 2.4.10)。
 
-**已签名的成品 APK:`LISN-v0.1.0.apk`(项目根目录,release 签名)。**
+签名构建输出位于 `app/build/outputs/apk/release/`。公开下载请使用上方 Release。
 
 ## 应用图标
 
@@ -64,7 +77,7 @@ Windows 下用 `gradlew.bat`。JDK 17(AGP 8.7.3 / Kotlin 2.4.10)。
 ## 签名
 
 - Keystore:`keystore/lisn-release.jks`(已 gitignore,**请自行备份,丢失将无法同签名更新**)
-- 别名 `lisn`,密码 `lisn2026`(个人使用强度足够,正式发布请自行更换并移出仓库)
+- 在本地创建未纳入 Git 的 `keystore/release.properties`，使用 `storePassword`、`keyAlias`、`keyPassword` 三个属性。也可在受信任的构建环境中使用 `LISN_STORE_PASSWORD`、`LISN_KEY_ALIAS` 和 `LISN_KEY_PASSWORD`。请勿将真实凭据、签名文件或构建日志提交到仓库。
 
 ## 架构
 
@@ -97,7 +110,7 @@ app/src/main/java/com/glass/lisn/
 ## 隐私与隔离
 
 - 应用数据全部在自身沙箱(`filesDir` 的 `engine/`、`mf-sources/` 与 JSON 存储),不读写设备外任何应用数据。
-- 网络仅访问音源相关公开接口(GD音乐台、各平台搜索接口、GitHub/jsdelivr 拉取插件脚本)。
-- 测试用模拟器为独立创建的 `lisn-test` AVD,未改动既有 AVD。
+- 联网时会连接插件来源、搜索服务和用户选择的音频服务。第三方脚本由各自作者维护，请只启用可信插件。
+- 设备回归仅在独立 QA 模拟器运行，操作见 [播放维护说明](PLAYBACK.md)。
 
 > 主题:初音未来配色与背景插画 · 画作「千年」(asahi_kuroi),依 piapro character license 非商用使用

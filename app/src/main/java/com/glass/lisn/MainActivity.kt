@@ -23,7 +23,7 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -57,6 +57,9 @@ import com.glass.lisn.ui.views.PlaylistsView
 import com.glass.lisn.ui.views.SearchView
 import com.glass.lisn.ui.views.SettingsView
 import com.glass.lisn.ui.views.SourcesView
+import com.glass.lisn.ui.views.MusicLibrary
+import com.glass.lisn.ui.views.MyPage
+import com.glass.lisn.ui.views.ListeningCollection
 
 class MainActivity : ComponentActivity() {
 
@@ -93,21 +96,13 @@ fun LisnRoot() {
     val nowPlayingOpen = vm.nowPlayingOpen
 
     // 移动端返回键:全屏播放页 > 次级视图 > 发现页(不退出应用)
-    BackHandler(enabled = nowPlayingOpen) { vm.nowPlayingOpen = false }
-    BackHandler(enabled = !nowPlayingOpen && vm.view != View.DISCOVER) { vm.view = View.DISCOVER }
+    BackHandler(enabled = nowPlayingOpen || vm.view != View.DISCOVER) { vm.back() }
 
     LaunchedEffect(Unit) {
         vm.player.connect()
     }
 
     Box(Modifier.fillMaxSize().background(BgDeep)) {
-        // 初音未来主题背景(夜色化+径向渐隐处理)
-        Image(
-            painter = painterResource(com.glass.lisn.R.drawable.miku_bg),
-            contentDescription = null,
-            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbar) },
@@ -126,7 +121,10 @@ fun LisnRoot() {
                     View.DOWNLOADS -> DownloadsView(vm)
                     View.SOURCES -> SourcesView(vm)
                     View.SETTINGS -> SettingsView(vm)
-                    View.LIBRARY -> DownloadsView(vm)
+                    View.LIBRARY -> MusicLibrary(vm)
+                    View.MINE -> MyPage(vm)
+                    View.LOCAL -> DownloadsView(vm)
+                    View.RECENT, View.FAVORITES -> ListeningCollection(vm)
                 }
             }
         }
@@ -145,13 +143,13 @@ fun LisnRoot() {
     }
 }
 
-private val NAV_ORDER = listOf(View.DISCOVER, View.SEARCH, View.PLAYLISTS, View.DOWNLOADS, View.SOURCES)
+private val NAV_ORDER = listOf(View.DISCOVER, View.SEARCH, View.LIBRARY, View.MINE)
 
 @Composable
 private fun BottomNav(vm: AppViewModel) {
     NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
         for (v in NAV_ORDER) {
-            val selected = vm.view == v
+            val selected = vm.view.tab() == v
             NavigationBarItem(
                 selected = selected,
                 onClick = { vm.view = v },
@@ -160,19 +158,18 @@ private fun BottomNav(vm: AppViewModel) {
                         when (v) {
                             View.DISCOVER -> Icons.Filled.Explore
                             View.SEARCH -> Icons.Filled.Search
-                            View.PLAYLISTS -> Icons.Filled.QueueMusic
                             View.LIBRARY -> Icons.Filled.LibraryMusic
-                            else -> Icons.Filled.Tune
+                            else -> Icons.Filled.PersonOutline
                         }, null
                     )
                 },
-                label = { Text(v.label) },
+                label = { Text(v.label, color = if (selected) MaterialTheme.colorScheme.primary else com.glass.lisn.ui.theme.Text3) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                    unselectedIconColor = Color(0x61FFFFFF),
-                    unselectedTextColor = Color(0x61FFFFFF),
-                    indicatorColor = MaterialTheme.colorScheme.surfaceVariant
+                    unselectedIconColor = com.glass.lisn.ui.theme.Text3,
+                    unselectedTextColor = com.glass.lisn.ui.theme.Text3,
+                    indicatorColor = com.glass.lisn.ui.theme.AccentSoft
                 )
             )
         }

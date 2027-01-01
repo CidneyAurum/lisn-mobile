@@ -12,7 +12,8 @@ data class ResolveResult(
     val url: String,
     val providerId: String,
     val platform: String,
-    val quality: String
+    val quality: String,
+    val hasAlternative: Boolean = false
 )
 
 /** 音源 Provider 接口 —— 所有 kind 的最终形态(kind: gd / musicfree-plugin / http-api) */
@@ -22,9 +23,12 @@ interface SourceProvider {
     val kind: String
     val caps: SourceCaps
     val health: SourceHealth
+    val canMatchLegacy: Boolean get() = false
 
     suspend fun search(keyword: String, page: Int): List<Song> = emptyList()
     suspend fun resolveUrl(origin: SongOrigin, quality: String): String
+    suspend fun resolveSong(origin: SongOrigin, quality: String, song: Song): String = resolveUrl(origin, quality)
+    fun supportsQuality(platform: String, quality: String): Boolean = quality in caps.qualities
     suspend fun getPic(origin: SongOrigin): String? = null
     suspend fun getLyric(origin: SongOrigin): String? = null
     suspend fun test(): Pair<Boolean, String> =
@@ -36,8 +40,9 @@ interface SourceProvider {
     }
 
     fun markFail(err: Throwable) {
+        if (err is kotlinx.coroutines.CancellationException) return
         health.failCount++
-        health.lastError = err.message ?: err.toString()
+        health.lastError = if (err is java.io.IOException) "网络请求失败" else "音源响应异常"
         if (health.status != "disabled") health.status = "error"
     }
 }
